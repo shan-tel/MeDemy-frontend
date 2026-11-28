@@ -8,6 +8,8 @@ import Instructors from "./Instructors.jsx";
 import { Routes, Route, Link, useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import InstructorDashboard from "./InstructorDashboard.jsx";
+import CoursePlayer from "./CoursePlayer.jsx";
+
 function Register() {
   const [fullname, setFullname] = useState("");
   const [username, setUsername] = useState("");
@@ -83,6 +85,21 @@ function Register() {
     }
   };
 
+  // Shared input style: same frosted look, softer and readable
+  const inputStyle = {
+    padding: "14px",
+    background: "rgba(255, 255, 255, 0.14)",
+    backdropFilter: "blur(10px)",
+    WebkitBackdropFilter: "blur(10px)",
+    border: "1px solid rgba(255, 255, 255, 0.35)",
+    borderRadius: "8px",
+    outline: "none",
+    fontSize: "15px",
+    color: "#ffffff",
+    fontWeight: "550",
+    transition: "border-color 0.2s ease, background 0.2s ease",
+  };
+
   return (
     <div
       style={{
@@ -100,6 +117,94 @@ function Register() {
         boxShadow: "10px 10px 0px #007bff",
       }}
     >
+      <style>{`
+        .reg-input::placeholder { color: rgba(255,255,255,0.75); font-weight: 500; }
+        .reg-input:hover { border-color: rgba(255,255,255,0.55) !important; }
+        .reg-input:focus {
+          border-color: rgba(255,255,255,0.9) !important;
+          background: rgba(255,255,255,0.22) !important;
+        }
+        /* keep browser autofill from turning the field white */
+        .reg-input:-webkit-autofill {
+          -webkit-text-fill-color: #ffffff;
+          transition: background-color 9999s ease-in-out 0s;
+        }
+        .reg-eye { transition: color 0.2s ease, transform 0.2s ease; }
+        .reg-eye:hover { transform: scale(1.12); }
+        .reg-eye:focus-visible { outline: 2px solid #ffffff; outline-offset: 3px; border-radius: 4px; }
+        .reg-link:hover { color: #ffffff !important; }
+
+        /* ---------- Glass Register button ---------- */
+        .reg-btn {
+          position: relative;
+          overflow: hidden;
+          width: 200px;
+          padding: 12px;
+          align-self: center;
+          margin-top: 10px;
+          cursor: pointer;
+          font-family: "Times New Roman";
+          font-size: 19px;
+          font-weight: bold;
+          letter-spacing: 1px;
+          color: #ffffff;
+          text-shadow: 0 1px 2px rgba(0, 0, 0, 0.4);
+          border-radius: 14px;
+          border: 1px solid rgba(255, 255, 255, 0.45);
+          background: linear-gradient(
+            135deg,
+            rgba(255, 255, 255, 0.38) 0%,
+            rgba(255, 255, 255, 0.08) 45%,
+            rgba(0, 123, 255, 0.35) 100%
+          );
+          backdrop-filter: blur(14px) saturate(180%);
+          -webkit-backdrop-filter: blur(14px) saturate(180%);
+          box-shadow:
+            inset 0 1px 1px rgba(255, 255, 255, 0.8),
+            inset 0 -8px 16px rgba(0, 60, 160, 0.25),
+            0 10px 30px rgba(0, 123, 255, 0.35);
+          transition: transform 0.3s cubic-bezier(0.34, 1.56, 0.64, 1), box-shadow 0.3s ease;
+        }
+        .reg-btn::before {
+          content: "";
+          position: absolute;
+          top: 2px;
+          left: 6%;
+          right: 6%;
+          height: 46%;
+          border-radius: 10px;
+          background: linear-gradient(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0));
+          pointer-events: none;
+        }
+        .reg-btn::after {
+          content: "";
+          position: absolute;
+          top: 0;
+          left: -60%;
+          width: 40%;
+          height: 100%;
+          background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.55), transparent);
+          transform: skewX(-20deg);
+          transition: left 0.7s ease;
+          pointer-events: none;
+        }
+        .reg-btn-text { position: relative; z-index: 1; }
+        .reg-btn:hover {
+          transform: translateY(-2px) scale(1.04);
+          box-shadow:
+            inset 0 1px 1px rgba(255, 255, 255, 0.9),
+            inset 0 -8px 16px rgba(0, 60, 160, 0.3),
+            0 16px 40px rgba(0, 123, 255, 0.5);
+        }
+        .reg-btn:hover::after { left: 120%; }
+        .reg-btn:active { transform: scale(0.97); }
+        .reg-btn:focus-visible { outline: 2px solid #ffffff; outline-offset: 3px; }
+
+        @media (prefers-reduced-motion: reduce) {
+          .reg-btn, .reg-btn::after, .reg-input, .reg-eye { transition: none; }
+        }
+      `}</style>
+
       <form
         onSubmit={handlelogin}
         noValidate
@@ -110,9 +215,12 @@ function Register() {
           maxWidth: "400px",
           gap: "0px",
           padding: "40px",
-          background: "rgba(255, 255, 255, 0.4)",
-          backdropFilter: "blur(10px)",
-          WebkitBackdropFilter: "blur(10px)",
+          background:
+            "linear-gradient(rgba(10, 35, 90, 0.28), rgba(10, 35, 90, 0.28)), rgba(255, 255, 255, 0.16)",
+          backdropFilter: "blur(14px)",
+          WebkitBackdropFilter: "blur(14px)",
+          border: "1px solid rgba(255, 255, 255, 0.3)",
+          boxShadow: "0 12px 40px rgba(3, 18, 58, 0.25)",
           borderRadius: "24px",
         }}
       >
@@ -123,6 +231,7 @@ function Register() {
             fontWeight: "700",
             color: "#ffffff",
             fontFamily: "Times New Roman",
+            textShadow: "0px 1px 4px rgba(0, 0, 0, 0.3)",
           }}
         >
           MeDemy Registration
@@ -139,24 +248,10 @@ function Register() {
           <input
             type="text"
             placeholder="Full Name"
+            className="reg-input"
             value={fullname}
             onChange={(e) => setFullname(e.target.value)}
-            style={{
-              padding: "14px",
-              border: "2px solid #000",
-              background: "rgba(0,123,255,0.25)",
-              backdropFilter: "blur(10px)",
-              WebkitBackdropFilter: "blur(10px)",
-              border: "1px solid rgba(0,123, 255, 0.3)",
-              borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-              borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-              borderRadius: "8px",
-              outline: "none",
-              fontSize: "15px",
-              backgroundColor: "rgba(255, 255, 255, 0)",
-              color: "#479ba7",
-              fontWeight: "550",
-            }}
+            style={inputStyle}
           />
 
           {nameError && <div className="error-bubble">{nameError}</div>}
@@ -165,24 +260,10 @@ function Register() {
           <input
             type="text"
             placeholder="Username"
+            className="reg-input"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
-            style={{
-              padding: "14px",
-              border: "2px solid #000",
-              background: "rgba(0,123,255,0.25)",
-              backdropFilter: "blur(10px)",
-              WebkitBackdropFilter: "blur(10px)",
-              border: "1px solid rgba(0,123, 255, 0.3)",
-              borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-              borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-              borderRadius: "8px",
-              outline: "none",
-              fontSize: "15px",
-              backgroundColor: "rgba(255, 255, 255, 0)",
-              color: "#479ba7",
-              fontWeight: "550",
-            }}
+            style={inputStyle}
           />
           <p
             style={{
@@ -207,23 +288,10 @@ function Register() {
           <input
             type="email"
             placeholder="Email"
+            className="reg-input"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            style={{
-              padding: "14px",
-              backdropFilter: "blur(10px)",
-              background: "rgba(0,123,255,0.25)",
-              WebkitBackdropFilter: "blur(10px)",
-              border: "1px solid rgba(0,123, 255, 0.3)",
-              borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-              borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-              borderRadius: "8px",
-              outline: "none",
-              fontSize: "15px",
-              backgroundColor: "rgba(255, 255, 255, 0)",
-              color: "#479ba7",
-              fontWeight: "550",
-            }}
+            style={inputStyle}
           />
 
           {emailError && <div className="error-bubble">{emailError}</div>}
@@ -240,29 +308,17 @@ function Register() {
           <input
             type={showPassword ? "text" : "password"}
             placeholder="Password"
+            className="reg-input"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            style={{
-              padding: "14px",
-              paddingRight: "44px",
-              background: "rgba(0,123,255,0.25)",
-              backdropFilter: "blur(10px)",
-              WebkitBackdropFilter: "blur(10px)",
-              border: "1px solid rgba(0,123, 255, 0.3)",
-              borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-              borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-              borderRadius: "8px",
-              outline: "none",
-              fontSize: "15px",
-              backgroundColor: "rgba(255, 255, 255, 0)",
-              color: "#479ba7",
-              fontWeight: "550",
-            }}
+            style={{ ...inputStyle, paddingRight: "44px" }}
           />
           <button
             type="button"
+            className="reg-eye"
             onClick={() => setShowPassword(!showPassword)}
             aria-label={showPassword ? "Hide password" : "Show password"}
+            aria-pressed={showPassword}
             style={{
               position: "absolute",
               right: "12px",
@@ -295,19 +351,9 @@ function Register() {
             <select
               value={role}
               onChange={(e) => setRole(e.target.value)}
+              className="reg-input"
               style={{
-                padding: "14px",
-                background: "rgba(0,123,255,0.25)",
-                backdropFilter: "blur(10px)",
-                WebkitBackdropFilter: "blur(10px)",
-                border: "1px solid rgba(0,123, 255, 0.3)",
-                borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-                borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-                borderRadius: "8px",
-                outline: "none",
-                fontSize: "15px",
-                color: "#ffffff",
-                fontWeight: "550",
+                ...inputStyle,
                 cursor: "pointer",
                 appearance: "none",
               }}
@@ -338,46 +384,25 @@ function Register() {
           </div>
         </div>
 
-        <button
-          type="submit"
-          style={{
-            padding: "11px",
-            width: "200px",
-            alignSelf: "center",
-            marginTop: "10px",
-            cursor: "pointer",
-            background: "rgba(0,123,255,0.25)",
-            backdropFilter: "blur(12px)",
-            WebkitBackdropFilter: "blur(12px)",
-            border: "1px solid rgba(0,123, 255, 0.3)",
-            borderTop: "1px solid rgba(222, 225, 230, 0.8)",
-            borderLeft: "1px solid rgba(222, 225, 230, 0.5)",
-            fontFamily: "Times New Roman",
-            color: "#ffffff",
-            borderRadius: "14px",
-            boxShadow: "0 8px 32px 0 rgba(0, 123, 255, 0.3)",
-            fontWeight: "bold",
-            fontSize: "19px",
-            letterSpacing: "1px",
-            textShadow: "0px 1px 2px rgba(0, 0, 0, 0.4)",
-          }}
-        >
-          Register
+        <button type="submit" className="reg-btn">
+          <span className="reg-btn-text">Register</span>
         </button>
         <p
           style={{
             textAlign: "center",
             marginTop: "15px",
             fontSize: "14px",
-            color: "#000",
+            color: "#ffffff",
             fontWeight: "500",
+            textShadow: "0px 1px 3px rgba(0, 0, 0, 0.3)",
           }}
         >
           Already have an account?{" "}
           <Link
             to="/login"
+            className="reg-link"
             style={{
-              color: "#007bff",
+              color: "#cfe3ff",
               textDecoration: "underline",
               fontWeight: "bold",
               cursor: "pointer",
@@ -403,6 +428,7 @@ export default function App() {
         element={<h2>Instructor Onboarding Coming Soon!</h2>}
       />
       <Route path="/instructor-dashboard" element={<InstructorDashboard />} />
+      <Route path = "/courses/:id" element= {<CoursePlayer/>}/>
     </Routes>
   );
 }
