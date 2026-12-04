@@ -137,6 +137,10 @@
   font: inherit; font-weight: 700; color: var(--text); padding-right: 8px;
 }
 .ins-select select:disabled { cursor: not-allowed; opacity: .6; }
+.ins-select select option {
+  background-color: #ffffff;
+  color: #0f172a;
+}
 
 /* ---------- Cards ---------- */
 .ins-grid {

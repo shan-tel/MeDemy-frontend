@@ -1,13 +1,15 @@
 import { useState } from "react";
 import myBackground from "./assets/login-bg.png";
 import "./App.css";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useLocation } from "react-router-dom";
 import Navbar from "./Navbar";
 import Footer from "./Footer";
 import { Eye, EyeOff } from "lucide-react";
 
 export default function Login() {
   const navigate = useNavigate();
+  const location = useLocation();
+  const notice = location.state?.message;
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [usernameError, setUsernameError] = useState("");
@@ -99,9 +101,7 @@ export default function Login() {
         backgroundImage: `url(${myBackground})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        border: "3px solid #000000",
-        borderRadius: "16px",
-        boxShadow: "10px 10px 0px #007bff",
+        
       }}
     >
       <style>{`
@@ -224,6 +224,23 @@ export default function Login() {
         >
           MeDemy Login
         </h2>
+
+        {notice && (
+          <div
+            role="status"
+            style={{
+              padding: "10px 14px",
+              borderRadius: "10px",
+              background: "rgba(255, 255, 255, 0.18)",
+              border: "1px solid rgba(255, 255, 255, 0.4)",
+              color: "#ffffff",
+              fontSize: "14px",
+              fontWeight: 600,
+            }}
+          >
+            {notice}
+          </div>
+        )}
 
         <div
           style={{

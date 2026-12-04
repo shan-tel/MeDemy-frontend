@@ -1,13 +1,83 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef, useCallback } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import Navbar from "./Navbar";
 import Footer from "./Footer";
+import "./InstructorDashboard.css";
+
+const API = "http://127.0.0.1:8000";
 
 /* ------------------------------------------------------------------ */
-/* Helpers (unchanged behaviour)                                       */
+/* Small helpers                                                       */
 /* ------------------------------------------------------------------ */
+
+let uidCounter = 0;
+const uid = () =>
+  `${Date.now().toString(36)}-${(uidCounter++).toString(36)}-${Math.random()
+    .toString(36)
+    .slice(2, 6)}`;
+
+// The literal text "undefined" can end up in localStorage when a login saves a missing value
+const cleanText = (v) => {
+  if (v === null || v === undefined) return "";
+  const t = String(v).trim();
+  return t && !["undefined", "null", "none", "nan"].includes(t.toLowerCase())
+    ? t
+    : "";
+};
+
+const getInitials = (name) => {
+  const parts = cleanText(name).split(/\s+/).filter(Boolean);
+  if (!parts.length) return "IN";
+  return parts
+    .slice(0, 2)
+    .map((p) => p[0])
+    .join("")
+    .toUpperCase();
+};
+
+const ls = {
+  get(k) {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  },
+  set(k, v) {
+    try {
+      localStorage.setItem(k, v);
+    } catch {
+      /* storage full or blocked: ignore */
+    }
+  },
+  remove(k) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* ignore */
+    }
+  },
+};
+
+// FastAPI sends `detail` as a string, or as a list of objects for validation errors
+const detailToText = (detail, fallback) => {
+  if (!detail) return fallback;
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail)) {
+    const msgs = detail
+      .map((d) => (typeof d === "string" ? d : d?.msg))
+      .filter(Boolean);
+    return msgs.length ? msgs.join(" · ") : fallback;
+  }
+  return fallback;
+};
+
+// A route that doesn't exist on the server yet
+const isMissingRoute = (status, detail) =>
+  status === 405 || (status === 404 && detail === "Not Found");
 
 const createEmptyQuestion = () => ({
+  _id: uid(),
   question_text: "",
   options: ["", "", "", ""],
   correct_answer: 0,
@@ -15,10 +85,63 @@ const createEmptyQuestion = () => ({
 });
 
 const createEmptySection = () => ({
+  _id: uid(),
   title: "",
   content: "",
   quiz: [],
 });
+
+const cloneQuestion = (q) => ({ ...q, _id: uid(), options: [...q.options] });
+const cloneSection = (s) => ({
+  ...s,
+  _id: uid(),
+  quiz: s.quiz.map(cloneQuestion),
+});
+
+// Make data from the server / a saved draft safe to edit
+const normalizeQuestion = (q) => {
+  const correct = Number(q?.correct_answer);
+  return {
+    _id: uid(),
+    question_text: q?.question_text ?? "",
+    options: Array.from({ length: 4 }, (_, i) => q?.options?.[i] ?? ""),
+    correct_answer:
+      Number.isInteger(correct) && correct >= 0 && correct <= 3 ? correct : 0,
+    marks: Number(q?.marks) || 5,
+  };
+};
+const normalizeSection = (s) => ({
+  _id: uid(),
+  title: s?.title ?? "",
+  content: s?.content ?? "",
+  quiz: (s?.quiz ?? []).map(normalizeQuestion),
+});
+
+// Exactly the shape the backend already receives (no internal _id)
+const cleanQuestion = (q) => ({
+  question_text: q.question_text,
+  options: q.options,
+  correct_answer: q.correct_answer,
+  marks: q.marks,
+});
+const cleanSection = (s) => ({
+  title: s.title,
+  content: s.content,
+  quiz: s.quiz.map(cleanQuestion),
+});
+
+const moveItem = (arr, i, dir) => {
+  const j = i + dir;
+  if (j < 0 || j >= arr.length) return arr;
+  const copy = [...arr];
+  [copy[i], copy[j]] = [copy[j], copy[i]];
+  return copy;
+};
+const insertAfter = (arr, i, item) => [
+  ...arr.slice(0, i + 1),
+  item,
+  ...arr.slice(i + 1),
+];
 
 const resizeImageToBase64 = (file) =>
   new Promise((resolve, reject) => {
@@ -52,8 +175,124 @@ const resizeImageToBase64 = (file) =>
     img.src = objectUrl;
   });
 
+/* ---------- Draft (autosave) ---------- */
+
+const draftKey = (userId) => `idb_draft_${userId || "anon"}`;
+
+const draftHasContent = (d) =>
+  Boolean(
+    d &&
+    (d.title?.trim() ||
+      d.description?.trim() ||
+      d.coverImage ||
+      d.courseQuiz?.length > 0 ||
+      d.sections?.some(
+        (s) => s.title?.trim() || s.content?.trim() || s.quiz?.length > 0,
+      )),
+  );
+
+const loadDraft = (userId) => {
+  try {
+    const raw = localStorage.getItem(draftKey(userId));
+    if (!raw) return null;
+    const d = JSON.parse(raw);
+    return draftHasContent(d) ? d : null;
+  } catch {
+    return null;
+  }
+};
+
+const writeDraft = (userId, d) => {
+  const key = draftKey(userId);
+  try {
+    if (!draftHasContent(d)) {
+      localStorage.removeItem(key);
+      return false;
+    }
+    try {
+      localStorage.setItem(key, JSON.stringify(d));
+    } catch {
+      // probably the cover image is too big for browser storage: keep the text
+      localStorage.setItem(key, JSON.stringify({ ...d, coverImage: "" }));
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/* ---------- Validation ---------- */
+
+const validateCourse = ({
+  title,
+  description,
+  passMark,
+  sections,
+  courseQuiz,
+}) => {
+  const issues = []; // shown in the summary: { key, msg, step }
+  const invalid = new Set(); // every field key to highlight
+  const warnings = [];
+  const add = (key, msg, step) => {
+    invalid.add(key);
+    issues.push({ key, msg, step });
+  };
+
+  if (!title.trim()) add("title", "Course title is required.", 0);
+  if (!description.trim())
+    add("description", "Course description is required.", 0);
+  const pm = Number(passMark);
+  if (
+    String(passMark).trim() === "" ||
+    Number.isNaN(pm) ||
+    pm < 0 ||
+    pm > 100
+  ) {
+    add("passMark", "Pass mark must be a number between 0 and 100.", 0);
+  }
+
+  const checkQuestion = (q, prefix, label, step) => {
+    const problems = [];
+    let firstKey = null;
+    const flag = (key, problem) => {
+      invalid.add(key);
+      firstKey = firstKey || key;
+      if (!problems.includes(problem)) problems.push(problem);
+    };
+    if (!q.question_text.trim()) flag(`${prefix}.text`, "question text");
+    q.options.forEach((o, k) => {
+      if (!o.trim()) flag(`${prefix}.opt${k}`, `Option ${"ABCD"[k]}`);
+    });
+    if (!(Number(q.marks) >= 1)) flag(`${prefix}.marks`, "marks (at least 1)");
+    if (problems.length) {
+      issues.push({
+        key: firstKey,
+        msg: `${label} needs ${problems.join(", ")}.`,
+        step,
+      });
+    }
+  };
+
+  sections.forEach((s, si) => {
+    if (!s.title.trim()) warnings.push(`Section ${si + 1} has no title.`);
+    s.quiz.forEach((q, qi) =>
+      checkQuestion(
+        q,
+        `s${si}.q${qi}`,
+        `Section ${si + 1}, Question ${qi + 1}`,
+        1,
+      ),
+    );
+  });
+  courseQuiz.forEach((q, qi) =>
+    checkQuestion(q, `f${qi}`, `Final Question ${qi + 1}`, 2),
+  );
+
+  return { issues, invalid, warnings };
+};
+
 /* ------------------------------------------------------------------ */
-/* Icons                                                               */
+/* Icons + Avatar                                                      */
 /* ------------------------------------------------------------------ */
 
 const ICONS = {
@@ -72,8 +311,15 @@ const ICONS = {
     "M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3",
   chevron: "m9 6 6 6-6 6",
   chevronLeft: "m15 6-6 6 6 6",
+  chevronDown: "m6 9 6 6 6-6",
+  up: "m6 15 6-6 6 6",
+  down: "m6 9 6 6 6-6",
+  copy: "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1ZM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1",
+  edit: "M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5Z",
   arrow: "M5 12h14M13 6l6 6-6 6",
   image: "M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4M9 9.5h.01",
+  camera:
+    "M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1ZM12 17a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z",
   search: "M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16ZM21 21l-4.3-4.3",
   external:
     "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5",
@@ -81,6 +327,7 @@ const ICONS = {
   alert:
     "M12 8v5M12 17h.01M10.3 3.9 2.4 18a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z",
   sparkle: "M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z",
+  save: "M5 4h11l3 3v13H5V4ZM8 4v5h7V4M8 20v-6h8v6",
 };
 
 const Icon = ({ name, size = 18, stroke = 1.8 }) => (
@@ -100,363 +347,28 @@ const Icon = ({ name, size = 18, stroke = 1.8 }) => (
   </svg>
 );
 
-/* ------------------------------------------------------------------ */
-/* Styles                                                              */
-/* ------------------------------------------------------------------ */
-
-const STYLES = `
-@import url('https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
-
-.idb {
-  --bg: #f5f7fb;
-  --surface: #ffffff;
-  --surface-2: #f8fafc;
-  --border: #e5e9f0;
-  --border-strong: #d3d9e3;
-  --text: #0b1220;
-  --muted: #64748b;
-  --muted-2: #94a3b8;
-  --brand: #4f46e5;
-  --brand-600: #4338ca;
-  --brand-50: #eef2ff;
-  --brand-100: #e0e7ff;
-  --success: #059669;
-  --success-50: #ecfdf5;
-  --danger: #dc2626;
-  --danger-50: #fef2f2;
-  --radius: 14px;
-  --shadow-sm: 0 1px 2px rgba(15,23,42,.04), 0 1px 3px rgba(15,23,42,.04);
-  --shadow-md: 0 4px 12px rgba(15,23,42,.06), 0 2px 4px rgba(15,23,42,.04);
-  --shadow-lg: 0 18px 40px -12px rgba(79,70,229,.25);
-  --ease: cubic-bezier(.22,1,.36,1);
-  min-height: 100vh;
-  display: flex;
-  flex-direction: column;
-  background: var(--bg);
-  color: var(--text);
-  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
+// Profile photo, or initials when there is no photo (or it fails to load)
+function Avatar({ name, src, size = 38, radius = 11 }) {
+  const [broken, setBroken] = useState(false);
+  useEffect(() => setBroken(false), [src]);
+  return (
+    <div
+      className="idb-avatar"
+      style={{
+        width: size,
+        height: size,
+        borderRadius: radius,
+        fontSize: Math.round(size * 0.4),
+      }}
+    >
+      {src && !broken ? (
+        <img src={src} alt="" onError={() => setBroken(true)} />
+      ) : (
+        getInitials(name)
+      )}
+    </div>
+  );
 }
-.idb *, .idb *::before, .idb *::after { box-sizing: border-box; }
-
-/* ---------- Animations ---------- */
-@keyframes idb-fade-up { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }
-@keyframes idb-fade-in { from { opacity: 0; } to { opacity: 1; } }
-@keyframes idb-pop { 0% { opacity: 0; transform: scale(.96) translateY(8px); } 100% { opacity: 1; transform: none; } }
-@keyframes idb-shimmer { 0% { background-position: -400px 0; } 100% { background-position: 400px 0; } }
-@keyframes idb-toast-in { from { opacity: 0; transform: translateY(-12px) scale(.96); } to { opacity: 1; transform: none; } }
-@keyframes idb-spin { to { transform: rotate(360deg); } }
-@keyframes idb-float { 0%,100% { transform: translateY(0); } 50% { transform: translateY(-6px); } }
-@keyframes idb-bar { from { width: 0; } }
-
-.idb-page { animation: idb-fade-up .5s var(--ease) both; }
-.idb-stagger > * { animation: idb-fade-up .55s var(--ease) both; }
-.idb-stagger > *:nth-child(1) { animation-delay: .02s; }
-.idb-stagger > *:nth-child(2) { animation-delay: .08s; }
-.idb-stagger > *:nth-child(3) { animation-delay: .14s; }
-.idb-stagger > *:nth-child(4) { animation-delay: .2s; }
-.idb-stagger > *:nth-child(5) { animation-delay: .26s; }
-.idb-stagger > *:nth-child(6) { animation-delay: .32s; }
-
-@media (prefers-reduced-motion: reduce) {
-  .idb *, .idb *::before, .idb *::after { animation: none !important; transition: none !important; }
-}
-
-/* ---------- Shell ---------- */
-.idb-shell { flex: 1; display: flex; position: relative; min-height: calc(100vh - 70px); }
-
-.idb-side {
-  width: 272px; flex-shrink: 0; background: var(--surface);
-  border-right: 1px solid var(--border);
-  display: flex; flex-direction: column; justify-content: space-between;
-  padding: 18px 14px; transition: width .28s var(--ease), transform .3s var(--ease);
-  position: sticky; top: 0; align-self: flex-start; height: calc(100vh - 70px);
-  overflow-y: auto; overflow-x: hidden;
-}
-.idb-side.collapsed { width: 78px; }
-
-.idb-profile {
-  display: flex; align-items: center; gap: 12px; padding: 10px;
-  border-radius: 12px; border: 1px solid var(--border); background: var(--surface-2);
-  cursor: pointer; margin-bottom: 22px; transition: border-color .2s, background .2s;
-  width: 100%; text-align: left; font: inherit; color: inherit;
-}
-.idb-profile:hover { border-color: var(--brand-100); background: var(--brand-50); }
-.idb-avatar {
-  width: 38px; height: 38px; border-radius: 11px; flex-shrink: 0;
-  background: linear-gradient(135deg, #6366f1, #4f46e5); color: #fff;
-  display: flex; align-items: center; justify-content: center; font-weight: 800;
-  box-shadow: 0 4px 10px rgba(79,70,229,.35);
-}
-.idb-profile-name { font-weight: 700; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.idb-profile-sub { font-size: 12px; color: var(--muted); }
-.idb-profile-chev { margin-left: auto; color: var(--muted-2); transition: transform .28s var(--ease); }
-.idb-side.collapsed .idb-profile-chev { transform: rotate(180deg); margin-left: 0; }
-
-.idb-nav-label { font-size: 11px; font-weight: 700; color: var(--muted-2); letter-spacing: .08em; text-transform: uppercase; padding: 0 12px 8px; }
-.idb-nav { display: flex; flex-direction: column; gap: 4px; }
-.idb-nav-item {
-  position: relative; display: flex; align-items: center; gap: 12px; width: 100%;
-  padding: 11px 12px; border-radius: 10px; border: none; background: transparent;
-  color: #475569; font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
-  transition: background .18s, color .18s, transform .18s; text-align: left;
-}
-.idb-nav-item:hover { background: var(--surface-2); color: var(--text); }
-.idb-nav-item.active { background: var(--brand-50); color: var(--brand); font-weight: 700; }
-.idb-nav-item.active::before {
-  content: ""; position: absolute; left: -14px; top: 9px; bottom: 9px; width: 3px;
-  border-radius: 0 4px 4px 0; background: var(--brand); animation: idb-fade-in .3s;
-}
-.idb-nav-item span.label { flex: 1; white-space: nowrap; }
-.idb-badge { padding: 2px 8px; border-radius: 20px; font-size: 12px; font-weight: 700; background: #e8ecf3; color: #475569; }
-.idb-nav-item.active .idb-badge { background: var(--brand); color: #fff; }
-.idb-side.collapsed .label, .idb-side.collapsed .idb-badge,
-.idb-side.collapsed .idb-profile-meta, .idb-side.collapsed .idb-nav-label { display: none; }
-.idb-side.collapsed .idb-nav-item, .idb-side.collapsed .idb-logout { justify-content: center; }
-
-.idb-logout {
-  display: flex; align-items: center; gap: 12px; padding: 11px 12px; border-radius: 10px;
-  border: 1px solid #fde4e4; background: var(--danger-50); color: var(--danger);
-  font: inherit; font-weight: 600; font-size: 14px; cursor: pointer; margin-top: 18px;
-  transition: background .18s, transform .18s;
-}
-.idb-logout:hover { background: #fee2e2; }
-
-.idb-main { flex: 1; min-width: 0; padding: 32px clamp(18px, 4vw, 48px) 56px; max-width: 1180px; width: 100%; }
-
-.idb-mobilebar { display: none; }
-.idb-overlay { display: none; }
-
-@media (max-width: 860px) {
-  .idb-side { position: fixed; left: 0; top: 0; bottom: 0; height: 100vh; z-index: 60; transform: translateX(-100%); width: 280px !important; box-shadow: var(--shadow-md); }
-  .idb-side.mobile-open { transform: none; }
-  .idb-side.collapsed .label, .idb-side.collapsed .idb-badge,
-  .idb-side.collapsed .idb-profile-meta, .idb-side.collapsed .idb-nav-label { display: initial; }
-  .idb-side.collapsed .idb-nav-item, .idb-side.collapsed .idb-logout { justify-content: flex-start; }
-  .idb-mobilebar {
-    display: flex; align-items: center; gap: 12px; padding: 12px 18px; background: var(--surface);
-    border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 40;
-  }
-  .idb-overlay { display: block; position: fixed; inset: 0; background: rgba(15,23,42,.45); z-index: 55; animation: idb-fade-in .25s; backdrop-filter: blur(2px); }
-  .idb-shell { flex-direction: column; }
-}
-
-/* ---------- Primitives ---------- */
-.idb-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 24px; box-shadow: var(--shadow-sm); }
-.idb-h1 { margin: 0; font-size: 26px; font-weight: 800; letter-spacing: -.02em; }
-.idb-sub { margin: 6px 0 0; color: var(--muted); font-size: 14px; line-height: 1.6; }
-.idb-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 14px; flex-wrap: wrap; margin-bottom: 26px; }
-
-.idb-btn {
-  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
-  padding: 10px 18px; border-radius: 10px; border: 1px solid transparent;
-  font: inherit; font-size: 14px; font-weight: 600; cursor: pointer; text-decoration: none;
-  transition: transform .18s var(--ease), box-shadow .2s, background .2s, border-color .2s; white-space: nowrap;
-}
-.idb-btn:active { transform: scale(.98); }
-.idb-btn:disabled { opacity: .6; cursor: not-allowed; }
-.idb-btn.primary { background: var(--brand); color: #fff; box-shadow: 0 6px 14px -4px rgba(79,70,229,.5); }
-.idb-btn.primary:hover:not(:disabled) { background: var(--brand-600); transform: translateY(-1px); box-shadow: 0 10px 20px -6px rgba(79,70,229,.55); }
-.idb-btn.secondary { background: var(--surface); color: var(--text); border-color: var(--border-strong); }
-.idb-btn.secondary:hover:not(:disabled) { background: var(--surface-2); border-color: #b8c1d1; transform: translateY(-1px); }
-.idb-btn.ghost { background: transparent; color: var(--muted); padding: 8px 12px; }
-.idb-btn.ghost:hover { background: var(--surface-2); color: var(--text); }
-.idb-btn.danger-ghost { background: transparent; color: var(--danger); padding: 6px 10px; font-size: 13px; }
-.idb-btn.danger-ghost:hover { background: var(--danger-50); }
-.idb-btn.sm { padding: 7px 12px; font-size: 13px; }
-.idb-btn.lg { padding: 13px 22px; font-size: 15px; }
-.idb-spinner { width: 16px; height: 16px; border-radius: 50%; border: 2px solid rgba(255,255,255,.4); border-top-color: #fff; animation: idb-spin .7s linear infinite; }
-
-.idb-field { display: flex; flex-direction: column; gap: 6px; }
-.idb-label { font-size: 13px; font-weight: 600; color: #334155; }
-.idb-hint { font-size: 12px; color: var(--muted); font-weight: 500; }
-.idb-input, .idb-textarea, .idb-select {
-  width: 100%; padding: 11px 14px; border-radius: 10px; border: 1px solid var(--border-strong);
-  background: var(--surface); color: var(--text); font: inherit; font-size: 14px; outline: none;
-  transition: border-color .18s, box-shadow .18s;
-}
-.idb-textarea { resize: vertical; line-height: 1.55; }
-.idb-input::placeholder, .idb-textarea::placeholder { color: var(--muted-2); }
-.idb-input:focus, .idb-textarea:focus, .idb-select:focus { border-color: var(--brand); box-shadow: 0 0 0 4px rgba(79,70,229,.14); }
-
-.idb-pill { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 20px; background: var(--brand-50); color: var(--brand); font-size: 12px; font-weight: 700; }
-.idb-pill.green { background: var(--success-50); color: var(--success); }
-
-/* ---------- Toast ---------- */
-.idb-toast {
-  position: fixed; top: 86px; right: 24px; z-index: 100; display: flex; align-items: center; gap: 12px;
-  padding: 14px 18px; background: #0f172a; color: #fff; border-radius: 12px; font-size: 14px; font-weight: 600;
-  box-shadow: 0 18px 40px -10px rgba(15,23,42,.45); animation: idb-toast-in .4s var(--ease);
-  max-width: calc(100vw - 32px);
-}
-.idb-toast-icon { width: 24px; height: 24px; border-radius: 50%; background: #10b981; display: flex; align-items: center; justify-content: center; }
-.idb-toast button { background: none; border: none; color: #94a3b8; cursor: pointer; padding: 2px; display: flex; }
-.idb-toast button:hover { color: #fff; }
-
-.idb-alert { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-radius: 12px; background: var(--danger-50); border: 1px solid #fecaca; color: var(--danger); font-weight: 600; font-size: 14px; animation: idb-pop .3s var(--ease); }
-
-/* ---------- Overview ---------- */
-.idb-hero {
-  position: relative; overflow: hidden; padding: 34px; border-radius: 18px; color: #fff;
-  background: radial-gradient(1200px 400px at 90% -20%, rgba(255,255,255,.18), transparent 60%),
-              linear-gradient(135deg, #4f46e5 0%, #6d5bf0 55%, #8b5cf6 100%);
-  box-shadow: var(--shadow-lg);
-  display: flex; justify-content: space-between; align-items: center; gap: 24px; flex-wrap: wrap;
-}
-.idb-hero::after { content: ""; position: absolute; width: 260px; height: 260px; right: -60px; bottom: -120px; border-radius: 50%; background: rgba(255,255,255,.08); animation: idb-float 7s ease-in-out infinite; }
-.idb-hero h1 { margin: 10px 0 8px; font-size: 30px; font-weight: 800; letter-spacing: -.025em; }
-.idb-hero p { margin: 0; max-width: 540px; color: rgba(255,255,255,.85); line-height: 1.65; font-size: 15px; }
-.idb-hero .tag { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 20px; background: rgba(255,255,255,.18); font-size: 12px; font-weight: 700; letter-spacing: .04em; backdrop-filter: blur(6px); }
-.idb-hero-actions { display: flex; gap: 12px; flex-wrap: wrap; position: relative; z-index: 1; }
-.idb-hero .idb-btn.light { background: #fff; color: var(--brand); box-shadow: 0 8px 18px -6px rgba(0,0,0,.25); }
-.idb-hero .idb-btn.light:hover { transform: translateY(-1px); }
-.idb-hero .idb-btn.outline { background: rgba(255,255,255,.12); color: #fff; border-color: rgba(255,255,255,.35); }
-.idb-hero .idb-btn.outline:hover { background: rgba(255,255,255,.2); }
-
-.idb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 18px; }
-.idb-stat { display: flex; gap: 16px; align-items: center; transition: transform .25s var(--ease), box-shadow .25s; }
-.idb-stat:hover { transform: translateY(-3px); box-shadow: var(--shadow-md); }
-.idb-stat-icon { width: 46px; height: 46px; border-radius: 13px; display: flex; align-items: center; justify-content: center; background: var(--brand-50); color: var(--brand); }
-.idb-stat-icon.green { background: var(--success-50); color: var(--success); }
-.idb-stat-icon.amber { background: #fffbeb; color: #d97706; }
-.idb-stat-label { font-size: 13px; color: var(--muted); font-weight: 600; }
-.idb-stat-value { font-size: 28px; font-weight: 800; letter-spacing: -.02em; margin-top: 2px; }
-
-.idb-overview-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; }
-@media (max-width: 1000px) { .idb-overview-grid { grid-template-columns: 1fr; } }
-
-.idb-progress-track { height: 8px; border-radius: 8px; background: #e8ecf3; overflow: hidden; }
-.idb-progress-fill { height: 100%; border-radius: 8px; background: linear-gradient(90deg, #6366f1, #8b5cf6); animation: idb-bar .9s var(--ease); transition: width .6s var(--ease); }
-
-.idb-step { display: flex; gap: 14px; align-items: center; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); transition: border-color .2s, background .2s, transform .2s; flex-wrap: wrap; }
-.idb-step:hover { border-color: var(--brand-100); background: var(--surface-2); transform: translateX(2px); }
-.idb-step-dot { width: 30px; height: 30px; border-radius: 50%; flex-shrink: 0; display: flex; align-items: center; justify-content: center; font-weight: 700; font-size: 13px; border: 2px solid var(--border-strong); color: var(--muted); background: #fff; transition: all .3s var(--ease); }
-.idb-step.done .idb-step-dot { background: var(--success); border-color: var(--success); color: #fff; }
-.idb-step-body { flex: 1; min-width: 200px; }
-.idb-step-title { font-weight: 700; font-size: 15px; }
-.idb-step.done .idb-step-title { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--muted-2); }
-.idb-step-desc { font-size: 13px; color: var(--muted); margin-top: 2px; }
-
-.idb-ring { position: relative; width: 120px; height: 120px; flex-shrink: 0; }
-.idb-ring svg { transform: rotate(-90deg); }
-.idb-ring-bg { stroke: #e8ecf3; }
-.idb-ring-fg { stroke: url(#idb-grad); stroke-linecap: round; transition: stroke-dashoffset .9s var(--ease); }
-.idb-ring-text { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; font-weight: 800; font-size: 24px; }
-.idb-ring-text small { font-size: 11px; color: var(--muted); font-weight: 600; }
-
-.idb-recent { display: flex; flex-direction: column; gap: 4px; }
-.idb-recent-row { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; transition: background .18s; }
-.idb-recent-row:hover { background: var(--surface-2); }
-.idb-thumb { width: 44px; height: 44px; border-radius: 10px; background: linear-gradient(135deg, #c7d2fe, #a5b4fc) center/cover; flex-shrink: 0; }
-
-/* ---------- Courses ---------- */
-.idb-toolbar { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 22px; }
-.idb-search { position: relative; flex: 1; min-width: 220px; max-width: 380px; }
-.idb-search svg { position: absolute; left: 13px; top: 50%; transform: translateY(-50%); color: var(--muted-2); }
-.idb-search .idb-input { padding-left: 40px; }
-
-.idb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 22px; }
-.idb-course { padding: 0; overflow: hidden; display: flex; flex-direction: column; transition: transform .3s var(--ease), box-shadow .3s, border-color .3s; }
-.idb-course:hover { transform: translateY(-5px); box-shadow: 0 20px 40px -16px rgba(15,23,42,.2); border-color: var(--brand-100); }
-.idb-course-cover { height: 160px; background: linear-gradient(135deg, #c7d2fe, #a5b4fc) center/cover; position: relative; overflow: hidden; }
-.idb-course-cover > div { position: absolute; inset: 0; background: inherit; transition: transform .6s var(--ease); }
-.idb-course:hover .idb-course-cover > div { transform: scale(1.06); }
-.idb-course-cover .idb-pill { position: absolute; top: 12px; left: 12px; z-index: 1; background: rgba(255,255,255,.92); backdrop-filter: blur(6px); }
-.idb-course-body { padding: 20px; flex: 1; display: flex; flex-direction: column; }
-.idb-course h3 { margin: 0 0 8px; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
-.idb-clamp { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 0 0 16px; font-size: 14px; color: var(--muted); line-height: 1.55; }
-.idb-course-foot { margin-top: auto; display: flex; justify-content: space-between; padding-top: 14px; border-top: 1px solid #eef1f6; font-size: 13px; font-weight: 600; color: #475569; }
-
-.idb-empty { text-align: center; padding: 56px 24px; }
-.idb-empty-icon { width: 64px; height: 64px; border-radius: 18px; background: var(--brand-50); color: var(--brand); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 16px; animation: idb-float 4s ease-in-out infinite; }
-.idb-empty h3 { margin: 0 0 6px; font-size: 18px; }
-.idb-empty p { margin: 0 0 20px; color: var(--muted); font-size: 14px; }
-
-.idb-skel { border-radius: 10px; background: linear-gradient(90deg, #eef1f6 0%, #f7f9fc 50%, #eef1f6 100%); background-size: 800px 100%; animation: idb-shimmer 1.4s linear infinite; }
-
-/* ---------- Table ---------- */
-.idb-table-wrap { overflow-x: auto; }
-.idb-table { width: 100%; border-collapse: collapse; min-width: 560px; }
-.idb-table th { padding: 14px 20px; text-align: left; font-size: 12px; font-weight: 700; color: var(--muted); letter-spacing: .05em; text-transform: uppercase; background: var(--surface-2); border-bottom: 1px solid var(--border); }
-.idb-table td { padding: 16px 20px; font-size: 14px; border-bottom: 1px solid #f0f3f8; color: #475569; }
-.idb-table tbody tr { transition: background .15s; animation: idb-fade-up .45s var(--ease) both; }
-.idb-table tbody tr:hover { background: var(--surface-2); }
-.idb-table tbody tr:last-child td { border-bottom: none; }
-.idb-table td.strong { color: var(--text); font-weight: 600; }
-
-/* ---------- Builder ---------- */
-.idb-stepper { display: flex; align-items: center; gap: 8px; margin-bottom: 26px; overflow-x: auto; padding: 4px 2px; }
-.idb-stepper-item { display: flex; align-items: center; gap: 10px; background: none; border: none; font: inherit; cursor: pointer; padding: 6px 4px; color: var(--muted); font-weight: 600; font-size: 14px; white-space: nowrap; }
-.idb-stepper-num { width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; border: 2px solid var(--border-strong); background: #fff; transition: all .3s var(--ease); }
-.idb-stepper-item.active { color: var(--text); }
-.idb-stepper-item.active .idb-stepper-num { border-color: var(--brand); background: var(--brand); color: #fff; box-shadow: 0 0 0 5px rgba(79,70,229,.15); }
-.idb-stepper-item.done .idb-stepper-num { border-color: var(--success); background: var(--success); color: #fff; }
-.idb-stepper-line { flex: 1; min-width: 24px; height: 2px; background: var(--border); border-radius: 2px; position: relative; overflow: hidden; }
-.idb-stepper-line::after { content: ""; position: absolute; inset: 0; background: var(--success); transform: scaleX(0); transform-origin: left; transition: transform .5s var(--ease); }
-.idb-stepper-line.filled::after { transform: scaleX(1); }
-
-.idb-builder { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
-@media (max-width: 1060px) { .idb-builder { grid-template-columns: 1fr; } }
-.idb-stack { display: flex; flex-direction: column; gap: 18px; }
-.idb-aside { position: sticky; top: 20px; display: flex; flex-direction: column; gap: 16px; }
-@media (max-width: 1060px) { .idb-aside { position: static; } }
-
-.idb-card-title { margin: 0 0 4px; font-size: 17px; font-weight: 700; letter-spacing: -.01em; }
-.idb-card-desc { margin: 0 0 20px; color: var(--muted); font-size: 13px; }
-
-.idb-drop { position: relative; display: block; border: 2px dashed var(--border-strong); border-radius: 14px; background: var(--surface-2); padding: 26px; text-align: center; cursor: pointer; transition: border-color .2s, background .2s; }
-.idb-drop:hover { border-color: var(--brand); background: var(--brand-50); }
-.idb-drop input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
-.idb-drop-icon { width: 44px; height: 44px; border-radius: 12px; background: #fff; border: 1px solid var(--border); color: var(--brand); display: inline-flex; align-items: center; justify-content: center; margin-bottom: 10px; }
-.idb-drop strong { display: block; font-size: 14px; }
-.idb-drop span { font-size: 12px; color: var(--muted); }
-.idb-cover-preview { position: relative; border-radius: 14px; overflow: hidden; aspect-ratio: 16/9; max-width: 420px; animation: idb-pop .4s var(--ease); border: 1px solid var(--border); }
-.idb-cover-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
-.idb-cover-remove { position: absolute; top: 10px; right: 10px; background: rgba(15,23,42,.75); color: #fff; border: none; width: 30px; height: 30px; border-radius: 50%; cursor: pointer; display: flex; align-items: center; justify-content: center; transition: background .2s; }
-.idb-cover-remove:hover { background: var(--danger); }
-
-.idb-section { padding: 20px; border-radius: 14px; border: 1px solid var(--border); background: var(--surface-2); animation: idb-pop .4s var(--ease) both; }
-.idb-section + .idb-section { margin-top: 16px; }
-.idb-section-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 14px; }
-.idb-section-num { display: inline-flex; align-items: center; gap: 10px; font-weight: 700; font-size: 14px; }
-.idb-section-num i { font-style: normal; width: 28px; height: 28px; border-radius: 8px; background: var(--brand); color: #fff; display: inline-flex; align-items: center; justify-content: center; font-size: 13px; }
-.idb-quiz-box { margin-top: 18px; padding-top: 16px; border-top: 1px dashed var(--border-strong); }
-.idb-quiz-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; gap: 10px; flex-wrap: wrap; }
-
-.idb-q { padding: 16px; border-radius: 12px; background: var(--surface); border: 1px solid var(--border); animation: idb-pop .35s var(--ease) both; }
-.idb-q + .idb-q { margin-top: 12px; }
-.idb-q-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px; font-size: 13px; font-weight: 700; }
-.idb-options { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 10px 0 14px; }
-@media (max-width: 640px) { .idb-options { grid-template-columns: 1fr; } }
-.idb-opt { display: flex; align-items: center; gap: 10px; padding: 4px 4px 4px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: #fff; transition: border-color .18s, background .18s, box-shadow .18s; }
-.idb-opt:focus-within { border-color: var(--brand); box-shadow: 0 0 0 4px rgba(79,70,229,.12); }
-.idb-opt.correct { border-color: var(--success); background: var(--success-50); }
-.idb-opt-radio { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--border-strong); background: #fff; flex-shrink: 0; cursor: pointer; display: flex; align-items: center; justify-content: center; color: #fff; padding: 0; transition: all .2s var(--ease); }
-.idb-opt.correct .idb-opt-radio { background: var(--success); border-color: var(--success); transform: scale(1.1); }
-.idb-opt input { border: none; background: transparent; outline: none; flex: 1; min-width: 0; padding: 8px 6px; font: inherit; font-size: 14px; color: var(--text); }
-.idb-q-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
-.idb-marks { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: #475569; }
-.idb-marks input { width: 76px; }
-.idb-hint-text { font-size: 12px; color: var(--muted); }
-
-.idb-summary-row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; font-size: 14px; color: #475569; border-bottom: 1px dashed var(--border); }
-.idb-summary-row:last-child { border-bottom: none; }
-.idb-summary-row b { color: var(--text); font-size: 15px; font-variant-numeric: tabular-nums; }
-.idb-summary-total { margin-top: 6px; padding: 14px 16px; border-radius: 12px; background: var(--brand-50); display: flex; justify-content: space-between; align-items: center; color: var(--brand); font-weight: 700; }
-.idb-summary-total b { font-size: 22px; font-weight: 800; }
-
-.idb-footer-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
-
-.idb-review-item { display: flex; gap: 14px; align-items: flex-start; padding: 14px 0; border-bottom: 1px dashed var(--border); }
-.idb-review-item:last-child { border-bottom: none; }
-.idb-review-item .idb-step-dot { width: 26px; height: 26px; }
-.idb-review-item.done .idb-step-dot { background: var(--success); border-color: var(--success); color: #fff; }
-.idb-review-item.warn .idb-step-dot { background: #fff7ed; border-color: #fdba74; color: #ea580c; }
-
-/* ---------- Settings ---------- */
-.idb-row { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; padding: 6px 0; }
-.idb-divider { border: none; border-top: 1px solid var(--border); margin: 18px 0; }
-`;
 
 /* ------------------------------------------------------------------ */
 /* Component                                                           */
@@ -467,37 +379,79 @@ const BUILDER_STEPS = [
   "Sections & quizzes",
   "Final exam & publish",
 ];
+const LAST_STEP = BUILDER_STEPS.length - 1;
 
 export default function InstructorDashboard() {
   const navigate = useNavigate();
 
-  // Navigation & Sidebar State
+  const token = ls.get("access_token");
+  const role = ls.get("user_role");
+  const userId = ls.get("user_id");
+
+  // Navigation
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [activeTab, setActiveTab] = useState("overview"); // overview | courses | enrollments | create | settings
   const [builderStep, setBuilderStep] = useState(0);
 
-  // Data State
+  // Data
   const [courses, setCourses] = useState([]);
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [successMsg, setSuccessMsg] = useState("");
+  const [toast, setToast] = useState(null); // { text, type: "success" | "error" }
   const [search, setSearch] = useState("");
 
-  // Course Builder State
-  const [title, setTitle] = useState("");
-  const [description, setDescription] = useState("");
-  const [coverImage, setCoverImage] = useState("");
-  const [passMark, setPassMark] = useState(50);
-  const [sections, setSections] = useState([createEmptySection()]);
-  const [courseQuiz, setCourseQuiz] = useState([]);
+  // Profile (name, title, photo)
+  const [profile, setProfile] = useState(() => ({
+    full_name: cleanText(ls.get("full_name")),
+    official_title: cleanText(ls.get("official_title")),
+    profile_picture: cleanText(ls.get("profile_picture")),
+  }));
+  const [profileReady, setProfileReady] = useState(false);
+  const [pfTitle, setPfTitle] = useState(() =>
+    cleanText(ls.get("official_title")),
+  );
+  const [pfFile, setPfFile] = useState(null);
+  const [pfPreview, setPfPreview] = useState("");
+  const [pfSaving, setPfSaving] = useState(false);
+  const [pfError, setPfError] = useState("");
+  const pfTitleTouched = useRef(false);
 
-  const token = localStorage.getItem("access_token");
-  const role = localStorage.getItem("user_role");
-  const fullName = localStorage.getItem("full_name") || "Instructor";
-  const userId = localStorage.getItem("user_id");
+  // Course builder (restored from an autosaved draft when there is one)
+  const [draft] = useState(() => loadDraft(userId));
+  const [title, setTitle] = useState(draft?.title || "");
+  const [description, setDescription] = useState(draft?.description || "");
+  const [coverImage, setCoverImage] = useState(draft?.coverImage || "");
+  const [passMark, setPassMark] = useState(draft?.passMark ?? 50);
+  const [sections, setSections] = useState(() =>
+    draft?.sections?.length
+      ? draft.sections.map(normalizeSection)
+      : [createEmptySection()],
+  );
+  const [courseQuiz, setCourseQuiz] = useState(() =>
+    (draft?.courseQuiz || []).map(normalizeQuestion),
+  );
+  const [draftRestored, setDraftRestored] = useState(Boolean(draft));
+  const [draftSaved, setDraftSaved] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editLoadingId, setEditLoadingId] = useState(null);
+  const [showErrors, setShowErrors] = useState(false);
 
+  // Delete dialog + student lists
+  const [deleteTarget, setDeleteTarget] = useState(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
+  const [expandedCourse, setExpandedCourse] = useState(null);
+  const [studentsByCourse, setStudentsByCourse] = useState({});
+  const cancelDeleteRef = useRef(null);
+
+  const notify = useCallback(
+    (text, type = "success") => setToast({ text, type }),
+    [],
+  );
+
+  /* ---------- Load courses (same endpoint as before) ---------- */
   useEffect(() => {
     if (!token || (role !== "instructor" && role !== "teacher")) {
       navigate("/login");
@@ -506,12 +460,9 @@ export default function InstructorDashboard() {
 
     const fetchMyCourses = async () => {
       try {
-        const response = await fetch(
-          "http://127.0.0.1:8000/courses/instructor-courses",
-          {
-            headers: { Authorization: `Bearer ${token}` },
-          },
-        );
+        const response = await fetch(`${API}/courses/instructor-courses`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
         if (response.status === 401 || response.status === 403) {
           localStorage.clear();
           navigate("/login");
@@ -519,7 +470,7 @@ export default function InstructorDashboard() {
         }
         if (response.ok) {
           const data = await response.json();
-          setCourses(data);
+          setCourses(Array.isArray(data) ? data : []);
         }
       } catch (err) {
         console.error("Error fetching courses:", err);
@@ -531,22 +482,158 @@ export default function InstructorDashboard() {
     fetchMyCourses();
   }, [token, role, navigate]);
 
-  // Auto-dismiss success toast
-  useEffect(() => {
-    if (!successMsg) return;
-    const t = setTimeout(() => setSuccessMsg(""), 4500);
-    return () => clearTimeout(t);
-  }, [successMsg]);
+  /* ---------- Load the instructor's real name / title / photo ---------- */
+  const loadProfile = useCallback(async () => {
+    if (!token || !userId) {
+      setProfileReady(true);
+      return null;
+    }
+    try {
+      const res = await fetch(`${API}/users/${userId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (!res.ok) throw new Error(`profile ${res.status}`);
+      const data = await res.json();
+      const next = {
+        full_name: cleanText(data.full_name),
+        official_title: cleanText(data.official_title),
+        profile_picture: cleanText(data.profile_picture),
+      };
 
-  // Lock page scroll behind the mobile drawer
+      // The user endpoint doesn't expose title/photo yet: use the public instructors catalog
+      if (!("official_title" in data) && !("profile_picture" in data)) {
+        try {
+          const r2 = await fetch(`${API}/users/instructors`);
+          if (r2.ok) {
+            const list = await r2.json();
+            const me = Array.isArray(list)
+              ? list.find((p) => String(p.id) === String(userId))
+              : null;
+            if (me) {
+              const t = cleanText(me.official_title);
+              // the catalog fills in "Instructor" when no title has been saved
+              next.official_title = t.toLowerCase() === "instructor" ? "" : t;
+              next.profile_picture = cleanText(me.profile_picture);
+              if (!next.full_name) next.full_name = cleanText(me.full_name);
+            }
+          }
+        } catch {
+          /* keep what we have */
+        }
+      }
+
+      setProfile(next);
+
+      // Remember it for the navbar avatar and for next time
+      if (next.full_name) ls.set("full_name", next.full_name);
+      else if (!cleanText(ls.get("full_name"))) ls.remove("full_name");
+      if (next.official_title) ls.set("official_title", next.official_title);
+      else ls.remove("official_title");
+      if (/^https?:\/\//.test(next.profile_picture))
+        ls.set("profile_picture", next.profile_picture);
+      else ls.remove("profile_picture");
+      window.dispatchEvent(new Event("medemy-profile-updated"));
+      return next;
+    } catch (err) {
+      console.error("Error loading profile:", err);
+      return null;
+    } finally {
+      setProfileReady(true);
+    }
+  }, [token, userId]);
+
   useEffect(() => {
-    document.body.style.overflow = mobileNavOpen ? "hidden" : "";
+    loadProfile();
+  }, [loadProfile]);
+
+  // Fill the title box once with the saved title (unless the user already typed)
+  useEffect(() => {
+    if (profileReady && !pfTitleTouched.current)
+      setPfTitle(profile.official_title);
+  }, [profileReady, profile.official_title]);
+
+  // Preview URL for a freshly chosen photo
+  useEffect(() => {
+    if (!pfFile) {
+      setPfPreview("");
+      return;
+    }
+    const url = URL.createObjectURL(pfFile);
+    setPfPreview(url);
+    return () => URL.revokeObjectURL(url);
+  }, [pfFile]);
+
+  /* ---------- Toast auto-dismiss ---------- */
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(
+      () => setToast(null),
+      toast.type === "error" ? 6500 : 4500,
+    );
+    return () => clearTimeout(t);
+  }, [toast]);
+
+  /* ---------- Lock page scroll behind drawers / dialogs ---------- */
+  useEffect(() => {
+    document.body.style.overflow =
+      mobileNavOpen || deleteTarget ? "hidden" : "";
     return () => {
       document.body.style.overflow = "";
     };
-  }, [mobileNavOpen]);
+  }, [mobileNavOpen, deleteTarget]);
 
-  // --- Computed Stats ---
+  /* ---------- Delete dialog: Escape + initial focus ---------- */
+  useEffect(() => {
+    if (!deleteTarget) return;
+    cancelDeleteRef.current?.focus();
+    const onKey = (e) =>
+      e.key === "Escape" && !deleting && setDeleteTarget(null);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteTarget, deleting]);
+
+  /* ---------- Autosave the new-course draft ---------- */
+  useEffect(() => {
+    if (editingId) return undefined; // editing an existing course is not a draft
+    const t = setTimeout(() => {
+      const saved = writeDraft(userId, {
+        title,
+        description,
+        coverImage,
+        passMark,
+        sections,
+        courseQuiz,
+      });
+      setDraftSaved(saved);
+    }, 500);
+    return () => clearTimeout(t);
+  }, [
+    userId,
+    editingId,
+    title,
+    description,
+    coverImage,
+    passMark,
+    sections,
+    courseQuiz,
+  ]);
+
+  /* ---------- Warn before leaving the page while editing a course ---------- */
+  useEffect(() => {
+    if (!editingId || activeTab !== "create") return undefined;
+    const onBeforeUnload = (e) => {
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, [editingId, activeTab]);
+
+  /* ---------- Computed ---------- */
+  const displayName = profile.full_name || "Instructor";
+  const firstName = displayName.split(" ")[0];
+  const photo = profile.profile_picture;
+
   const totalStudents = courses.reduce(
     (sum, c) => sum + Number(c.enrolled_count || 0),
     0,
@@ -568,12 +655,115 @@ export default function InstructorDashboard() {
     );
   }, [courses, search]);
 
-  const setupDone = [courses.length > 0, totalStudents > 0].filter(
+  const profileDone = profileReady && Boolean(profile.official_title);
+  const setupDone = [profileDone, courses.length > 0, totalStudents > 0].filter(
     Boolean,
   ).length;
-  const setupPct = Math.round((setupDone / 2) * 100);
+  const setupPct = Math.round((setupDone / 3) * 100);
 
-  // --- Cover Image Upload ---
+  const sectionQuizMarks = sections.reduce(
+    (sum, sec) =>
+      sum + sec.quiz.reduce((qSum, q) => qSum + Number(q.marks || 0), 0),
+    0,
+  );
+  const finalQuizMarks = courseQuiz.reduce(
+    (sum, q) => sum + Number(q.marks || 0),
+    0,
+  );
+  const totalMarks = sectionQuizMarks + finalQuizMarks;
+  const sectionQuestionCount = sections.reduce(
+    (s, sec) => s + sec.quiz.length,
+    0,
+  );
+
+  const validation = useMemo(
+    () =>
+      validateCourse({ title, description, passMark, sections, courseQuiz }),
+    [title, description, passMark, sections, courseQuiz],
+  );
+  const bad = (key) =>
+    showErrors && validation.invalid.has(key) ? "idb-invalid" : "";
+
+  /* ---------- Builder state helpers ---------- */
+  const applyBuilderState = (d) => {
+    setTitle(d?.title || "");
+    setDescription(d?.description || "");
+    setCoverImage(d?.coverImage || "");
+    setPassMark(d?.passMark ?? 50);
+    setSections(
+      d?.sections?.length
+        ? d.sections.map(normalizeSection)
+        : [createEmptySection()],
+    );
+    setCourseQuiz((d?.courseQuiz || []).map(normalizeQuestion));
+    setBuilderStep(0);
+    setShowErrors(false);
+    setError("");
+  };
+
+  // Leave edit mode (or start fresh) and bring back the unsaved new-course draft, if any
+  const startNew = () => {
+    const d = loadDraft(userId);
+    setEditingId(null);
+    applyBuilderState(d);
+    setDraftRestored(Boolean(d));
+  };
+
+  const discardDraft = () => {
+    ls.remove(draftKey(userId));
+    applyBuilderState(null);
+    setDraftRestored(false);
+    setDraftSaved(false);
+  };
+
+  const scrollTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
+
+  const goTab = (id) => {
+    if (id === "create" && editingId) startNew();
+    setActiveTab(id);
+    setError("");
+    setToast(null);
+    setMobileNavOpen(false);
+    scrollTop();
+  };
+
+  const cancelBuilder = () => {
+    if (editingId) startNew();
+    goTab("courses");
+  };
+
+  const jumpToIssue = (issue) => {
+    setBuilderStep(issue.step);
+    setTimeout(() => {
+      const el = document.querySelector(`[data-err="${issue.key}"]`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.focus?.({ preventScroll: true });
+      }
+    }, 80);
+  };
+
+  const goNextStep = () => {
+    if (builderStep === 0) {
+      const stepIssues = validation.issues.filter((i) => i.step === 0);
+      if (stepIssues.length) {
+        setShowErrors(true);
+        setError("");
+        jumpToIssue(stepIssues[0]);
+        return;
+      }
+    }
+    setError("");
+    setBuilderStep((s) => Math.min(s + 1, LAST_STEP));
+    scrollTop();
+  };
+  const goPrevStep = () => {
+    setError("");
+    setBuilderStep((s) => Math.max(s - 1, 0));
+    scrollTop();
+  };
+
+  /* ---------- Cover image ---------- */
   const handleImageSelect = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -590,17 +780,20 @@ export default function InstructorDashboard() {
     }
   };
 
-  // --- Section Helpers (immutable updates) ---
+  /* ---------- Sections ---------- */
   const addSection = () =>
     setSections((prev) => [...prev, createEmptySection()]);
   const removeSection = (sIdx) =>
     setSections((prev) => prev.filter((_, idx) => idx !== sIdx));
+  const moveSection = (sIdx, dir) =>
+    setSections((prev) => moveItem(prev, sIdx, dir));
+  const duplicateSection = (sIdx) =>
+    setSections((prev) => insertAfter(prev, sIdx, cloneSection(prev[sIdx])));
   const updateSectionField = (sIdx, field, value) =>
     setSections((prev) =>
       prev.map((s, i) => (i === sIdx ? { ...s, [field]: value } : s)),
     );
 
-  // --- Section Quiz Helpers ---
   const mapSectionQuiz = (sIdx, fn) =>
     setSections((prev) =>
       prev.map((s, i) => (i === sIdx ? { ...s, quiz: fn(s.quiz) } : s)),
@@ -609,6 +802,12 @@ export default function InstructorDashboard() {
     mapSectionQuiz(sIdx, (quiz) => [...quiz, createEmptyQuestion()]);
   const removeSectionQuestion = (sIdx, qIdx) =>
     mapSectionQuiz(sIdx, (quiz) => quiz.filter((_, idx) => idx !== qIdx));
+  const moveSectionQuestion = (sIdx, qIdx, dir) =>
+    mapSectionQuiz(sIdx, (quiz) => moveItem(quiz, qIdx, dir));
+  const duplicateSectionQuestion = (sIdx, qIdx) =>
+    mapSectionQuiz(sIdx, (quiz) =>
+      insertAfter(quiz, qIdx, cloneQuestion(quiz[qIdx])),
+    );
   const updateSectionQuestion = (sIdx, qIdx, field, value) =>
     mapSectionQuiz(sIdx, (quiz) =>
       quiz.map((q, i) => (i === qIdx ? { ...q, [field]: value } : q)),
@@ -622,11 +821,15 @@ export default function InstructorDashboard() {
       ),
     );
 
-  // --- Final Course Quiz Helpers ---
+  /* ---------- Final quiz ---------- */
   const addCourseQuestion = () =>
     setCourseQuiz((prev) => [...prev, createEmptyQuestion()]);
   const removeCourseQuestion = (qIdx) =>
     setCourseQuiz((prev) => prev.filter((_, idx) => idx !== qIdx));
+  const moveCourseQuestion = (qIdx, dir) =>
+    setCourseQuiz((prev) => moveItem(prev, qIdx, dir));
+  const duplicateCourseQuestion = (qIdx) =>
+    setCourseQuiz((prev) => insertAfter(prev, qIdx, cloneQuestion(prev[qIdx])));
   const updateCourseQuestion = (qIdx, field, value) =>
     setCourseQuiz((prev) =>
       prev.map((q, i) => (i === qIdx ? { ...q, [field]: value } : q)),
@@ -640,62 +843,22 @@ export default function InstructorDashboard() {
       ),
     );
 
-  // --- Marking Scheme Totals ---
-  const sectionQuizMarks = sections.reduce(
-    (sum, sec) =>
-      sum + sec.quiz.reduce((qSum, q) => qSum + Number(q.marks || 0), 0),
-    0,
-  );
-  const finalQuizMarks = courseQuiz.reduce(
-    (sum, q) => sum + Number(q.marks || 0),
-    0,
-  );
-  const totalMarks = sectionQuizMarks + finalQuizMarks;
-  const sectionQuestionCount = sections.reduce(
-    (s, sec) => s + sec.quiz.length,
-    0,
-  );
-
-  // --- Navigation helpers ---
-  const goTab = (id) => {
-    setActiveTab(id);
-    setError("");
-    setSuccessMsg("");
-    setMobileNavOpen(false);
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  const goNextStep = () => {
-    if (builderStep === 0 && (!title.trim() || !description.trim())) {
-      setError("Please fill in the course title and description.");
-      return;
-    }
-    setError("");
-    setBuilderStep((s) => Math.min(s + 1, BUILDER_STEPS.length - 1));
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-  const goPrevStep = () => {
-    setError("");
-    setBuilderStep((s) => Math.max(s - 1, 0));
-    window.scrollTo({ top: 0, behavior: "smooth" });
-  };
-
-  // --- Submit Full Course ---
+  /* ---------- Publish / save changes ---------- */
   const handleCreateCourse = async (e) => {
     e.preventDefault();
 
     // Pressing Enter in an earlier step moves forward instead of publishing
-    if (builderStep < BUILDER_STEPS.length - 1) {
+    if (builderStep < LAST_STEP) {
       goNextStep();
       return;
     }
 
     setError("");
-    setSuccessMsg("");
+    setToast(null);
 
-    if (!title.trim() || !description.trim()) {
-      setError("Please fill in the course title and description.");
-      setBuilderStep(0);
+    if (validation.issues.length) {
+      setShowErrors(true);
+      jumpToIssue(validation.issues[0]);
       return;
     }
 
@@ -705,53 +868,289 @@ export default function InstructorDashboard() {
       image_url: coverImage || null,
       pass_mark: Number(passMark),
       total_marks: totalMarks,
-      sections,
-      course_quiz: courseQuiz,
+      sections: sections.map(cleanSection),
+      course_quiz: courseQuiz.map(cleanQuestion),
     };
 
+    const isEdit = Boolean(editingId);
     setSubmitting(true);
     try {
-      const response = await fetch("http://127.0.0.1:8000/courses/full", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+      const response = await fetch(
+        isEdit ? `${API}/courses/${editingId}` : `${API}/courses/full`,
+        {
+          method: isEdit ? "PUT" : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify(payload),
         },
-        body: JSON.stringify(payload),
-      });
+      );
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
 
       if (response.ok) {
-        const newCourseSummary = {
-          id: data.id,
-          title: data.title,
-          description: data.description,
-          image_url: data.image_url || coverImage || null,
-          pass_mark: data.pass_mark ?? Number(passMark),
-          total_marks: data.total_marks ?? totalMarks,
-          sections_count: sections.length,
-          enrolled_count: 0,
-        };
-        setCourses((prev) => [newCourseSummary, ...prev]);
-        setTitle("");
-        setDescription("");
-        setCoverImage("");
-        setPassMark(50);
-        setSections([createEmptySection()]);
-        setCourseQuiz([]);
-        setBuilderStep(0);
-        setSuccessMsg("Course published successfully.");
+        if (isEdit) {
+          setCourses((prev) =>
+            prev.map((c) =>
+              c.id === editingId
+                ? {
+                    ...c,
+                    title: data.title ?? title,
+                    description: data.description ?? description,
+                    image_url: data.image_url ?? (coverImage || null),
+                    pass_mark: data.pass_mark ?? Number(passMark),
+                    total_marks: data.total_marks ?? totalMarks,
+                    sections_count: data.sections_count ?? sections.length,
+                  }
+                : c,
+            ),
+          );
+          startNew(); // back to the new-course draft (if there was one)
+          notify("Course updated successfully.");
+        } else {
+          const newCourseSummary = {
+            id: data.id,
+            title: data.title,
+            description: data.description,
+            image_url: data.image_url || coverImage || null,
+            pass_mark: data.pass_mark ?? Number(passMark),
+            total_marks: data.total_marks ?? totalMarks,
+            sections_count: sections.length,
+            enrolled_count: 0,
+          };
+          setCourses((prev) => [newCourseSummary, ...prev]);
+          ls.remove(draftKey(userId));
+          applyBuilderState(null);
+          setDraftRestored(false);
+          setDraftSaved(false);
+          notify("Course published successfully.");
+        }
         setActiveTab("courses");
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        scrollTop();
+      } else if (isMissingRoute(response.status, data.detail)) {
+        setError(
+          "Saving changes isn't available on the server yet. Add the new course routes first.",
+        );
       } else {
-        setError(data.detail || "Failed to publish course.");
+        setError(
+          detailToText(
+            data.detail,
+            isEdit ? "Failed to save changes." : "Failed to publish course.",
+          ),
+        );
       }
     } catch (err) {
-      console.error("Error creating course:", err);
+      console.error("Error saving course:", err);
       setError("Could not connect to the server.");
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  /* ---------- Edit an existing course ---------- */
+  const openEdit = async (course) => {
+    setError("");
+    setToast(null);
+    setEditLoadingId(course.id);
+    try {
+      const res = await fetch(`${API}/courses/${course.id}/edit`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        notify(
+          isMissingRoute(res.status, data.detail)
+            ? "Editing isn't available on the server yet. Add the new course routes first."
+            : detailToText(
+                data.detail,
+                "Could not load this course for editing.",
+              ),
+          "error",
+        );
+        return;
+      }
+      // keep any unsaved new-course draft safe while we edit this one
+      if (!editingId) {
+        writeDraft(userId, {
+          title,
+          description,
+          coverImage,
+          passMark,
+          sections,
+          courseQuiz,
+        });
+      }
+      setEditingId(course.id);
+      applyBuilderState({
+        title: data.title,
+        description: data.description,
+        coverImage: data.image_url || "",
+        passMark: data.pass_mark ?? 50,
+        sections: data.sections,
+        courseQuiz: data.course_quiz,
+      });
+      setDraftRestored(false);
+      setActiveTab("create");
+      scrollTop();
+    } catch (err) {
+      console.error("Error loading course for edit:", err);
+      notify("Could not connect to the server.", "error");
+    } finally {
+      setEditLoadingId(null);
+    }
+  };
+
+  /* ---------- Delete a course ---------- */
+  const confirmDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const res = await fetch(`${API}/courses/${deleteTarget.id}`, {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
+        const id = deleteTarget.id;
+        setCourses((prev) => prev.filter((c) => c.id !== id));
+        setStudentsByCourse((prev) => {
+          const copy = { ...prev };
+          delete copy[id];
+          return copy;
+        });
+        if (expandedCourse === id) setExpandedCourse(null);
+        if (editingId === id) startNew();
+        setDeleteTarget(null);
+        notify("Course deleted.");
+      } else {
+        const data = await res.json().catch(() => ({}));
+        setDeleteError(
+          isMissingRoute(res.status, data.detail)
+            ? "Deleting isn't available on the server yet. Add the new course routes first."
+            : detailToText(data.detail, "Could not delete this course."),
+        );
+      }
+    } catch {
+      setDeleteError("Could not connect to the server.");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  /* ---------- Students of a course ---------- */
+  const loadStudents = async (courseId) => {
+    setStudentsByCourse((prev) => ({ ...prev, [courseId]: { loading: true } }));
+    try {
+      const res = await fetch(`${API}/courses/${courseId}/students`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.ok && Array.isArray(data)) {
+        setStudentsByCourse((prev) => ({
+          ...prev,
+          [courseId]: { list: data },
+        }));
+      } else {
+        setStudentsByCourse((prev) => ({
+          ...prev,
+          [courseId]: {
+            error: isMissingRoute(res.status, data.detail)
+              ? "The student list isn't available on the server yet."
+              : detailToText(data.detail, "Could not load students."),
+          },
+        }));
+      }
+    } catch {
+      setStudentsByCourse((prev) => ({
+        ...prev,
+        [courseId]: { error: "Could not connect to the server." },
+      }));
+    }
+  };
+
+  const toggleStudents = (course) => {
+    if (expandedCourse === course.id) {
+      setExpandedCourse(null);
+      return;
+    }
+    setExpandedCourse(course.id);
+    const cached = studentsByCourse[course.id];
+    if (!cached || cached.error) loadStudents(course.id);
+  };
+
+  /* ---------- Profile ---------- */
+  const handlePhotoSelect = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // allow choosing the same file again
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setPfError("Please choose an image file (PNG, JPG, WebP).");
+      return;
+    }
+    if (file.size > 8 * 1024 * 1024) {
+      setPfError(
+        "That image is larger than 8 MB. Please choose a smaller one.",
+      );
+      return;
+    }
+    setPfError("");
+    setPfFile(file);
+  };
+
+  const handleProfileSave = async (e) => {
+    e.preventDefault();
+    setPfError("");
+    if (!pfTitle.trim()) {
+      setPfError("Please enter your official title.");
+      return;
+    }
+    if (!userId) {
+      setPfError("Your session looks incomplete. Please log in again.");
+      return;
+    }
+
+    // Same request the old onboarding page was meant to send: multipart form
+    const formData = new FormData();
+    formData.append("official_title", pfTitle.trim());
+    if (pfFile) formData.append("profile_picture", pfFile);
+
+    setPfSaving(true);
+    try {
+      const res = await fetch(`${API}/users/${userId}/onboarding`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${token}` }, // no Content-Type: the browser sets the form boundary
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setPfError(detailToText(data.detail, "Could not save your profile."));
+        return;
+      }
+
+      const previousPhoto = profile.profile_picture;
+      const uploaded = pfFile;
+      const localPreview = pfPreview;
+      setProfile((p) => ({ ...p, official_title: pfTitle.trim() }));
+      const fresh = await loadProfile();
+      // If the server couldn't tell us the new photo URL yet, show the picture we just chose
+      if (
+        uploaded &&
+        fresh &&
+        fresh.profile_picture === previousPhoto &&
+        localPreview
+      ) {
+        const keep = URL.createObjectURL(uploaded);
+        setProfile((p) => ({ ...p, profile_picture: keep }));
+      }
+      pfTitleTouched.current = false;
+      setPfFile(null);
+      notify("Profile saved.");
+    } catch (err) {
+      console.error("Error saving profile:", err);
+      setPfError("Could not connect to the server.");
+    } finally {
+      setPfSaving(false);
     }
   };
 
@@ -772,38 +1171,76 @@ export default function InstructorDashboard() {
     { id: "create", label: "Create Course", icon: "plus" },
     { id: "settings", label: "Settings", icon: "settings" },
   ];
-
   const activeLabel = navItems.find((n) => n.id === activeTab)?.label;
+  const circumference = 2 * Math.PI * 50;
 
   /* ---------- Reusable renderers ---------- */
 
   const renderQuestion = ({
     q,
     qIdx,
+    count,
+    prefix,
     label,
+    placeholder,
     onRemove,
+    onMove,
+    onDuplicate,
     onText,
     onOption,
     onCorrect,
     onMarks,
-    placeholder,
   }) => (
-    <div className="idb-q" key={qIdx}>
+    <div className="idb-q" key={q._id}>
       <div className="idb-q-head">
         <span>
           {label} {qIdx + 1}
         </span>
-        <button
-          type="button"
-          className="idb-btn danger-ghost"
-          onClick={onRemove}
-        >
-          <Icon name="trash" size={14} /> Delete
-        </button>
+        <div className="idb-tools">
+          <button
+            type="button"
+            className="idb-iconbtn"
+            title="Move up"
+            aria-label={`Move ${label} ${qIdx + 1} up`}
+            onClick={() => onMove(-1)}
+            disabled={qIdx === 0}
+          >
+            <Icon name="up" size={15} />
+          </button>
+          <button
+            type="button"
+            className="idb-iconbtn"
+            title="Move down"
+            aria-label={`Move ${label} ${qIdx + 1} down`}
+            onClick={() => onMove(1)}
+            disabled={qIdx === count - 1}
+          >
+            <Icon name="down" size={15} />
+          </button>
+          <button
+            type="button"
+            className="idb-iconbtn"
+            title="Duplicate"
+            aria-label={`Duplicate ${label} ${qIdx + 1}`}
+            onClick={onDuplicate}
+          >
+            <Icon name="copy" size={15} />
+          </button>
+          <button
+            type="button"
+            className="idb-iconbtn danger"
+            title="Delete"
+            aria-label={`Delete ${label} ${qIdx + 1}`}
+            onClick={onRemove}
+          >
+            <Icon name="trash" size={15} />
+          </button>
+        </div>
       </div>
       <input
         type="text"
-        className="idb-input"
+        data-err={`${prefix}.text`}
+        className={`idb-input ${bad(`${prefix}.text`)}`}
         placeholder={placeholder}
         value={q.question_text}
         onChange={(e) => onText(e.target.value)}
@@ -812,7 +1249,10 @@ export default function InstructorDashboard() {
         {q.options.map((opt, oIdx) => {
           const correct = q.correct_answer === oIdx;
           return (
-            <div key={oIdx} className={`idb-opt ${correct ? "correct" : ""}`}>
+            <div
+              key={oIdx}
+              className={`idb-opt ${correct ? "correct" : ""} ${bad(`${prefix}.opt${oIdx}`)}`}
+            >
               <button
                 type="button"
                 className="idb-opt-radio"
@@ -824,6 +1264,7 @@ export default function InstructorDashboard() {
               </button>
               <input
                 type="text"
+                data-err={`${prefix}.opt${oIdx}`}
                 placeholder={`Option ${String.fromCharCode(65 + oIdx)}`}
                 value={opt}
                 onChange={(e) => onOption(oIdx, e.target.value)}
@@ -842,7 +1283,8 @@ export default function InstructorDashboard() {
           <input
             type="number"
             min="1"
-            className="idb-input"
+            data-err={`${prefix}.marks`}
+            className={`idb-input ${bad(`${prefix}.marks`)}`}
             value={q.marks}
             onChange={(e) => onMarks(Number(e.target.value))}
           />
@@ -863,26 +1305,94 @@ export default function InstructorDashboard() {
     </div>
   );
 
-  const circumference = 2 * Math.PI * 50;
+  const showIssueSummary = showErrors && validation.issues.length > 0;
 
   return (
     <div className="idb">
-      <style>{STYLES}</style>
-      <Navbar />
+      {/* Navy strip so the white navbar text is readable on this light page */}
+      <div className="idb-topbar">
+        <Navbar />
+      </div>
 
-      {successMsg && (
-        <div className="idb-toast" role="status">
+      {toast && (
+        <div
+          className={`idb-toast ${toast.type}`}
+          role={toast.type === "error" ? "alert" : "status"}
+        >
           <span className="idb-toast-icon">
-            <Icon name="check" size={14} stroke={3} />
+            <Icon
+              name={toast.type === "error" ? "alert" : "check"}
+              size={14}
+              stroke={toast.type === "error" ? 2.2 : 3}
+            />
           </span>
-          {successMsg}
+          {toast.text}
           <button
             type="button"
-            onClick={() => setSuccessMsg("")}
+            onClick={() => setToast(null)}
             aria-label="Dismiss"
           >
             <Icon name="x" size={16} />
           </button>
+        </div>
+      )}
+
+      {/* Delete confirmation dialog */}
+      {deleteTarget && (
+        <div
+          className="idb-modal-backdrop"
+          onMouseDown={(e) =>
+            e.target === e.currentTarget && !deleting && setDeleteTarget(null)
+          }
+        >
+          <div
+            className="idb-modal"
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="idb-del-title"
+          >
+            <div className="idb-modal-icon">
+              <Icon name="trash" size={22} />
+            </div>
+            <h3 id="idb-del-title">Delete this course?</h3>
+            <p>
+              <b>{deleteTarget.title}</b> will be permanently removed
+              {Number(deleteTarget.enrolled_count) > 0
+                ? `, along with its ${deleteTarget.enrolled_count} student enrollment${Number(deleteTarget.enrolled_count) === 1 ? "" : "s"}`
+                : ""}
+              . This can&apos;t be undone.
+            </p>
+            {deleteError && (
+              <div className="idb-alert" style={{ marginBottom: 14 }}>
+                <Icon name="alert" size={16} /> {deleteError}
+              </div>
+            )}
+            <div className="idb-modal-actions">
+              <button
+                type="button"
+                ref={cancelDeleteRef}
+                className="idb-btn secondary"
+                onClick={() => setDeleteTarget(null)}
+                disabled={deleting}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="idb-btn destructive"
+                onClick={confirmDelete}
+                disabled={deleting}
+              >
+                {deleting ? (
+                  <>
+                    <span className="idb-spinner" /> Deleting...
+                  </>
+                ) : (
+                  "Delete course"
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -915,15 +1425,15 @@ export default function InstructorDashboard() {
               onClick={() => setSidebarOpen(!sidebarOpen)}
               title={sidebarOpen ? "Collapse sidebar" : "Expand sidebar"}
             >
-              <div className="idb-avatar">
-                {fullName.charAt(0).toUpperCase()}
-              </div>
+              <Avatar name={displayName} src={photo} />
               <div
                 className="idb-profile-meta"
                 style={{ minWidth: 0, flex: 1 }}
               >
-                <div className="idb-profile-name">{fullName}</div>
-                <div className="idb-profile-sub">Instructor Studio</div>
+                <div className="idb-profile-name">{displayName}</div>
+                <div className="idb-profile-sub">
+                  {profile.official_title || "Instructor"}
+                </div>
               </div>
               <span className="idb-profile-chev">
                 <Icon name="chevronLeft" size={16} />
@@ -970,7 +1480,7 @@ export default function InstructorDashboard() {
                   <span className="tag">
                     <Icon name="sparkle" size={14} /> INSTRUCTOR WORKSPACE
                   </span>
-                  <h1>Welcome back, {fullName} 👋</h1>
+                  <h1>Welcome back, {firstName} 👋</h1>
                   <p>
                     Track student enrollments across your courses, publish
                     structured lessons and quizzes, and manage your public
@@ -1017,7 +1527,7 @@ export default function InstructorDashboard() {
                       Getting started
                     </h2>
                     <span className="idb-pill">
-                      {setupDone} of 2 tracked steps done
+                      {setupDone} of 3 steps done
                     </span>
                   </div>
                   <p className="idb-card-desc" style={{ marginTop: 6 }}>
@@ -1040,8 +1550,14 @@ export default function InstructorDashboard() {
                       gap: 12,
                     }}
                   >
-                    <div className="idb-step">
-                      <div className="idb-step-dot">1</div>
+                    <div className={`idb-step ${profileDone ? "done" : ""}`}>
+                      <div className="idb-step-dot">
+                        {profileDone ? (
+                          <Icon name="check" size={15} stroke={3} />
+                        ) : (
+                          1
+                        )}
+                      </div>
                       <div className="idb-step-body">
                         <div className="idb-step-title">
                           Complete your instructor profile
@@ -1051,12 +1567,13 @@ export default function InstructorDashboard() {
                           students recognize you.
                         </div>
                       </div>
-                      <Link
-                        to="/instructor-onboarding"
+                      <button
+                        type="button"
                         className="idb-btn secondary sm"
+                        onClick={() => goTab("settings")}
                       >
-                        Edit Profile
-                      </Link>
+                        {profileDone ? "Edit Profile" : "Complete Profile"}
+                      </button>
                     </div>
 
                     <div
@@ -1136,8 +1653,8 @@ export default function InstructorDashboard() {
                             x2="1"
                             y2="1"
                           >
-                            <stop offset="0%" stopColor="#6366f1" />
-                            <stop offset="100%" stopColor="#8b5cf6" />
+                            <stop offset="0%" stopColor="#2563eb" />
+                            <stop offset="100%" stopColor="#60a5fa" />
                           </linearGradient>
                         </defs>
                         <circle
@@ -1176,8 +1693,8 @@ export default function InstructorDashboard() {
                           lineHeight: 1.55,
                         }}
                       >
-                        Publish a course and get your first student to reach
-                        100%.
+                        Complete your profile, publish a course and get your
+                        first student to reach 100%.
                       </div>
                     </div>
                   </div>
@@ -1375,9 +1892,34 @@ export default function InstructorDashboard() {
                         <p className="idb-clamp">{course.description}</p>
                         <div className="idb-course-foot">
                           <span>{course.sections_count || 0} Sections</span>
-                          <span style={{ color: "var(--brand)" }}>
+                          <span style={{ color: "var(--accent)" }}>
                             {course.enrolled_count || 0} Enrolled
                           </span>
+                        </div>
+                        <div className="idb-course-actions">
+                          <button
+                            type="button"
+                            className="idb-btn secondary sm"
+                            onClick={() => openEdit(course)}
+                            disabled={editLoadingId === course.id}
+                          >
+                            {editLoadingId === course.id ? (
+                              <span className="idb-spinner dark" />
+                            ) : (
+                              <Icon name="edit" size={14} />
+                            )}
+                            Edit
+                          </button>
+                          <button
+                            type="button"
+                            className="idb-btn danger-ghost"
+                            onClick={() => {
+                              setDeleteError("");
+                              setDeleteTarget(course);
+                            }}
+                          >
+                            <Icon name="trash" size={14} /> Delete
+                          </button>
                         </div>
                       </div>
                     </div>
@@ -1394,8 +1936,7 @@ export default function InstructorDashboard() {
                 <div>
                   <h1 className="idb-h1">Enrolled Students</h1>
                   <p className="idb-sub">
-                    Number of students enrolled in each of your published
-                    courses.
+                    Click a course to see the students who enrolled.
                   </p>
                 </div>
                 <span className="idb-pill green">{totalStudents} total</span>
@@ -1447,24 +1988,118 @@ export default function InstructorDashboard() {
                         </tr>
                       </thead>
                       <tbody>
-                        {courses.map((course, i) => (
-                          <tr
-                            key={course.id}
-                            style={{ animationDelay: `${i * 40}ms` }}
-                          >
-                            <td className="strong">{course.title}</td>
-                            <td>{course.sections_count || 0}</td>
-                            <td>{course.pass_mark ?? 50}%</td>
-                            <td style={{ textAlign: "right" }}>
-                              <span className="idb-pill">
-                                {course.enrolled_count || 0}{" "}
-                                {course.enrolled_count === 1
-                                  ? "Student"
-                                  : "Students"}
-                              </span>
-                            </td>
-                          </tr>
-                        ))}
+                        {courses.flatMap((course, i) => {
+                          const open = expandedCourse === course.id;
+                          const info = studentsByCourse[course.id];
+                          const rows = [
+                            <tr
+                              key={course.id}
+                              className={`clickable ${open ? "open" : ""}`}
+                              style={{ animationDelay: `${i * 40}ms` }}
+                              onClick={() => toggleStudents(course)}
+                            >
+                              <td className="strong">
+                                <button
+                                  type="button"
+                                  className="idb-rowbtn"
+                                  aria-expanded={open}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    toggleStudents(course);
+                                  }}
+                                >
+                                  <span
+                                    className={`idb-chev ${open ? "open" : ""}`}
+                                  >
+                                    <Icon
+                                      name="chevron"
+                                      size={16}
+                                      stroke={2.2}
+                                    />
+                                  </span>
+                                  {course.title}
+                                </button>
+                              </td>
+                              <td>{course.sections_count || 0}</td>
+                              <td>{course.pass_mark ?? 50}%</td>
+                              <td style={{ textAlign: "right" }}>
+                                <span className="idb-pill">
+                                  {course.enrolled_count || 0}{" "}
+                                  {course.enrolled_count === 1
+                                    ? "Student"
+                                    : "Students"}
+                                </span>
+                              </td>
+                            </tr>,
+                          ];
+                          if (open) {
+                            rows.push(
+                              <tr
+                                key={`${course.id}-students`}
+                                className="idb-expand-row"
+                              >
+                                <td colSpan={4}>
+                                  {!info || info.loading ? (
+                                    <div style={{ display: "flex", gap: 10 }}>
+                                      <div
+                                        className="idb-skel"
+                                        style={{ height: 40, width: 180 }}
+                                      />
+                                      <div
+                                        className="idb-skel"
+                                        style={{ height: 40, width: 180 }}
+                                      />
+                                    </div>
+                                  ) : info.error ? (
+                                    <div className="idb-inline-msg">
+                                      <Icon name="alert" size={16} />{" "}
+                                      {info.error}
+                                      <button
+                                        type="button"
+                                        className="idb-btn secondary sm"
+                                        onClick={() => loadStudents(course.id)}
+                                      >
+                                        Try again
+                                      </button>
+                                    </div>
+                                  ) : info.list.length === 0 ? (
+                                    <div className="idb-inline-msg muted">
+                                      No students have enrolled in this course
+                                      yet.
+                                    </div>
+                                  ) : (
+                                    <ul className="idb-student-list">
+                                      {info.list.map((s, k) => (
+                                        <li
+                                          key={s.id ?? k}
+                                          className="idb-student"
+                                        >
+                                          <Avatar
+                                            name={s.full_name || s.username}
+                                            src={cleanText(s.profile_picture)}
+                                            size={34}
+                                            radius={10}
+                                          />
+                                          <div>
+                                            <strong>
+                                              {s.full_name ||
+                                                s.username ||
+                                                "Student"}
+                                            </strong>
+                                            {s.username && (
+                                              <span>@{s.username}</span>
+                                            )}
+                                          </div>
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                </td>
+                              </tr>,
+                            );
+                          }
+                          return rows;
+                        })}
                       </tbody>
                     </table>
                   </div>
@@ -1473,22 +2108,73 @@ export default function InstructorDashboard() {
             </div>
           )}
 
-          {/* ---------------- CREATE COURSE ---------------- */}
+          {/* ---------------- CREATE / EDIT COURSE ---------------- */}
           {activeTab === "create" && (
             <form
               key="create"
               onSubmit={handleCreateCourse}
               className="idb-page"
+              noValidate
             >
               <div className="idb-head" style={{ marginBottom: 20 }}>
                 <div>
-                  <h1 className="idb-h1">Create a New Course</h1>
+                  <h1 className="idb-h1">
+                    {editingId ? "Edit Course" : "Create a New Course"}
+                  </h1>
                   <p className="idb-sub">
-                    Add your course details, cover image, sections, quizzes, and
-                    marking scheme.
+                    {editingId
+                      ? "Update your course details, sections, quizzes and marking scheme."
+                      : "Add your course details, cover image, sections, quizzes, and marking scheme."}
                   </p>
                 </div>
+                {!editingId && draftSaved && (
+                  <span
+                    className="idb-pill green"
+                    title="Your work is saved in this browser"
+                  >
+                    <Icon name="save" size={13} /> Draft autosaved
+                  </span>
+                )}
               </div>
+
+              {editingId && (
+                <div className="idb-banner info">
+                  <Icon name="edit" size={16} />
+                  <span>
+                    You&apos;re editing a published course. Changes go live when
+                    you save.
+                  </span>
+                  <button
+                    type="button"
+                    className="idb-btn ghost sm"
+                    onClick={cancelBuilder}
+                  >
+                    Cancel editing
+                  </button>
+                </div>
+              )}
+
+              {!editingId && draftRestored && (
+                <div className="idb-banner">
+                  <Icon name="sparkle" size={16} />
+                  <span>We restored your unsaved draft from last time.</span>
+                  <button
+                    type="button"
+                    className="idb-btn ghost sm"
+                    onClick={discardDraft}
+                  >
+                    Discard draft
+                  </button>
+                  <button
+                    type="button"
+                    className="idb-iconbtn"
+                    aria-label="Dismiss"
+                    onClick={() => setDraftRestored(false)}
+                  >
+                    <Icon name="x" size={14} />
+                  </button>
+                </div>
+              )}
 
               {/* Stepper */}
               <div className="idb-stepper">
@@ -1499,12 +2185,12 @@ export default function InstructorDashboard() {
                       className={`idb-stepper-item ${builderStep === i ? "active" : ""} ${builderStep > i ? "done" : ""}`}
                       onClick={() => {
                         if (i <= builderStep) setBuilderStep(i);
-                        else if (title.trim() && description.trim())
-                          setBuilderStep(i);
-                        else
-                          setError(
-                            "Please fill in the course title and description.",
+                        else if (validation.issues.some((x) => x.step === 0)) {
+                          setShowErrors(true);
+                          jumpToIssue(
+                            validation.issues.find((x) => x.step === 0),
                           );
+                        } else setBuilderStep(i);
                       }}
                     >
                       <span className="idb-stepper-num">
@@ -1531,6 +2217,34 @@ export default function InstructorDashboard() {
                 </div>
               )}
 
+              {showIssueSummary && (
+                <div className="idb-issues" role="alert">
+                  <div className="idb-issues-title">
+                    <Icon name="alert" size={16} />
+                    {validation.issues.length === 1
+                      ? "1 thing needs fixing before you can publish"
+                      : `${validation.issues.length} things need fixing before you can publish`}
+                  </div>
+                  <ul>
+                    {validation.issues.slice(0, 6).map((issue) => (
+                      <li key={`${issue.key}-${issue.msg}`}>
+                        <button
+                          type="button"
+                          onClick={() => jumpToIssue(issue)}
+                        >
+                          {issue.msg}
+                        </button>
+                      </li>
+                    ))}
+                    {validation.issues.length > 6 && (
+                      <li className="more">
+                        + {validation.issues.length - 6} more
+                      </li>
+                    )}
+                  </ul>
+                </div>
+              )}
+
               <div className="idb-builder">
                 {/* Left: step content */}
                 <div
@@ -1548,10 +2262,17 @@ export default function InstructorDashboard() {
 
                       <div className="idb-stack" style={{ gap: 18 }}>
                         <div className="idb-field">
-                          <label className="idb-label">Course title</label>
+                          <label
+                            className="idb-label"
+                            htmlFor="idb-course-title"
+                          >
+                            Course title
+                          </label>
                           <input
+                            id="idb-course-title"
                             type="text"
-                            className="idb-input"
+                            data-err="title"
+                            className={`idb-input ${bad("title")}`}
                             placeholder="e.g., Full-Stack FastAPI & React"
                             value={title}
                             onChange={(e) => setTitle(e.target.value)}
@@ -1559,11 +2280,16 @@ export default function InstructorDashboard() {
                         </div>
 
                         <div className="idb-field">
-                          <label className="idb-label">
+                          <label
+                            className="idb-label"
+                            htmlFor="idb-course-desc"
+                          >
                             Description &amp; learning outcomes
                           </label>
                           <textarea
-                            className="idb-textarea"
+                            id="idb-course-desc"
+                            data-err="description"
+                            className={`idb-textarea ${bad("description")}`}
                             placeholder="What will students learn and be able to do after this course?"
                             rows={4}
                             value={description}
@@ -1607,12 +2333,16 @@ export default function InstructorDashboard() {
                         </div>
 
                         <div className="idb-field" style={{ maxWidth: 220 }}>
-                          <label className="idb-label">Pass mark (%)</label>
+                          <label className="idb-label" htmlFor="idb-pass-mark">
+                            Pass mark (%)
+                          </label>
                           <input
+                            id="idb-pass-mark"
                             type="number"
                             min="0"
                             max="100"
-                            className="idb-input"
+                            data-err="passMark"
+                            className={`idb-input ${bad("passMark")}`}
                             value={passMark}
                             onChange={(e) => setPassMark(e.target.value)}
                           />
@@ -1647,20 +2377,53 @@ export default function InstructorDashboard() {
                       </div>
 
                       {sections.map((section, sIdx) => (
-                        <div className="idb-section" key={sIdx}>
+                        <div className="idb-section" key={section._id}>
                           <div className="idb-section-head">
                             <span className="idb-section-num">
                               <i>{sIdx + 1}</i> Section {sIdx + 1}
                             </span>
-                            {sections.length > 1 && (
+                            <div className="idb-tools">
                               <button
                                 type="button"
-                                className="idb-btn danger-ghost"
-                                onClick={() => removeSection(sIdx)}
+                                className="idb-iconbtn"
+                                title="Move up"
+                                aria-label={`Move section ${sIdx + 1} up`}
+                                onClick={() => moveSection(sIdx, -1)}
+                                disabled={sIdx === 0}
                               >
-                                <Icon name="trash" size={14} /> Remove
+                                <Icon name="up" size={15} />
                               </button>
-                            )}
+                              <button
+                                type="button"
+                                className="idb-iconbtn"
+                                title="Move down"
+                                aria-label={`Move section ${sIdx + 1} down`}
+                                onClick={() => moveSection(sIdx, 1)}
+                                disabled={sIdx === sections.length - 1}
+                              >
+                                <Icon name="down" size={15} />
+                              </button>
+                              <button
+                                type="button"
+                                className="idb-iconbtn"
+                                title="Duplicate section"
+                                aria-label={`Duplicate section ${sIdx + 1}`}
+                                onClick={() => duplicateSection(sIdx)}
+                              >
+                                <Icon name="copy" size={15} />
+                              </button>
+                              {sections.length > 1 && (
+                                <button
+                                  type="button"
+                                  className="idb-iconbtn danger"
+                                  title="Remove section"
+                                  aria-label={`Remove section ${sIdx + 1}`}
+                                  onClick={() => removeSection(sIdx)}
+                                >
+                                  <Icon name="trash" size={15} />
+                                </button>
+                              )}
+                            </div>
                           </div>
 
                           <div className="idb-stack" style={{ gap: 12 }}>
@@ -1698,7 +2461,7 @@ export default function InstructorDashboard() {
                                 style={{
                                   fontSize: 13,
                                   fontWeight: 700,
-                                  color: "#475569",
+                                  color: "#334155",
                                 }}
                               >
                                 Section quiz · {section.quiz.length}{" "}
@@ -1719,10 +2482,16 @@ export default function InstructorDashboard() {
                               renderQuestion({
                                 q,
                                 qIdx,
+                                count: section.quiz.length,
+                                prefix: `s${sIdx}.q${qIdx}`,
                                 label: "Question",
                                 placeholder: "Question text...",
                                 onRemove: () =>
                                   removeSectionQuestion(sIdx, qIdx),
+                                onMove: (dir) =>
+                                  moveSectionQuestion(sIdx, qIdx, dir),
+                                onDuplicate: () =>
+                                  duplicateSectionQuestion(sIdx, qIdx),
                                 onText: (v) =>
                                   updateSectionQuestion(
                                     sIdx,
@@ -1793,9 +2562,13 @@ export default function InstructorDashboard() {
                             renderQuestion({
                               q,
                               qIdx,
+                              count: courseQuiz.length,
+                              prefix: `f${qIdx}`,
                               label: "Final Question",
                               placeholder: "Final exam question...",
                               onRemove: () => removeCourseQuestion(qIdx),
+                              onMove: (dir) => moveCourseQuestion(qIdx, dir),
+                              onDuplicate: () => duplicateCourseQuestion(qIdx),
                               onText: (v) =>
                                 updateCourseQuestion(qIdx, "question_text", v),
                               onOption: (oIdx, v) =>
@@ -1814,16 +2587,23 @@ export default function InstructorDashboard() {
                       </div>
 
                       <div className="idb-card">
-                        <h2 className="idb-card-title">Ready to publish?</h2>
+                        <h2 className="idb-card-title">
+                          {editingId ? "Ready to save?" : "Ready to publish?"}
+                        </h2>
                         <p className="idb-card-desc">
                           A quick check before your course goes live.
                         </p>
+
                         <div
-                          className={`idb-review-item ${title.trim() ? "done" : "warn"}`}
+                          className={`idb-review-item ${title.trim() && description.trim() ? "done" : "warn"}`}
                         >
                           <div className="idb-step-dot">
                             <Icon
-                              name={title.trim() ? "check" : "alert"}
+                              name={
+                                title.trim() && description.trim()
+                                  ? "check"
+                                  : "alert"
+                              }
                               size={13}
                               stroke={2.6}
                             />
@@ -1833,17 +2613,19 @@ export default function InstructorDashboard() {
                               Title &amp; description
                             </div>
                             <div className="idb-hint-text">
-                              {title.trim() || "Missing — go back to step 1"}
+                              {title.trim() && description.trim()
+                                ? title.trim()
+                                : "Missing — go back to step 1"}
                             </div>
                           </div>
                         </div>
                         <div
-                          className={`idb-review-item ${sections.some((s) => s.title.trim()) ? "done" : "warn"}`}
+                          className={`idb-review-item ${validation.warnings.length === 0 ? "done" : "warn"}`}
                         >
                           <div className="idb-step-dot">
                             <Icon
                               name={
-                                sections.some((s) => s.title.trim())
+                                validation.warnings.length === 0
                                   ? "check"
                                   : "alert"
                               }
@@ -1856,9 +2638,36 @@ export default function InstructorDashboard() {
                               {sections.length} section(s)
                             </div>
                             <div className="idb-hint-text">
-                              {sections.some((s) => s.title.trim())
+                              {validation.warnings.length === 0
                                 ? "Looks good"
-                                : "Give your sections titles"}
+                                : validation.warnings.join(" ")}
+                            </div>
+                          </div>
+                        </div>
+                        <div
+                          className={`idb-review-item ${validation.issues.filter((i) => i.step > 0).length === 0 ? "done" : "warn"}`}
+                        >
+                          <div className="idb-step-dot">
+                            <Icon
+                              name={
+                                validation.issues.filter((i) => i.step > 0)
+                                  .length === 0
+                                  ? "check"
+                                  : "alert"
+                              }
+                              size={13}
+                              stroke={2.6}
+                            />
+                          </div>
+                          <div>
+                            <div style={{ fontWeight: 600, fontSize: 14 }}>
+                              Quiz questions
+                            </div>
+                            <div className="idb-hint-text">
+                              {validation.issues.filter((i) => i.step > 0)
+                                .length === 0
+                                ? `${sectionQuestionCount + courseQuiz.length} question(s) complete`
+                                : `${validation.issues.filter((i) => i.step > 0).length} question(s) need attention`}
                             </div>
                           </div>
                         </div>
@@ -1892,14 +2701,12 @@ export default function InstructorDashboard() {
                     <button
                       type="button"
                       className="idb-btn secondary"
-                      onClick={
-                        builderStep === 0 ? () => goTab("courses") : goPrevStep
-                      }
+                      onClick={builderStep === 0 ? cancelBuilder : goPrevStep}
                     >
                       {builderStep === 0 ? "Cancel" : "Back"}
                     </button>
 
-                    {builderStep < BUILDER_STEPS.length - 1 ? (
+                    {builderStep < LAST_STEP ? (
                       <button
                         type="button"
                         className="idb-btn primary"
@@ -1915,13 +2722,18 @@ export default function InstructorDashboard() {
                       >
                         {submitting ? (
                           <>
-                            <span className="idb-spinner" /> Publishing
-                            Course...
+                            <span className="idb-spinner" />{" "}
+                            {editingId ? "Saving..." : "Publishing Course..."}
                           </>
                         ) : (
                           <>
-                            <Icon name="sparkle" size={16} /> Publish Complete
-                            Course
+                            <Icon
+                              name={editingId ? "save" : "sparkle"}
+                              size={16}
+                            />{" "}
+                            {editingId
+                              ? "Save Changes"
+                              : "Publish Complete Course"}
                           </>
                         )}
                       </button>
@@ -1989,48 +2801,127 @@ export default function InstructorDashboard() {
                 <div>
                   <h1 className="idb-h1">Account Settings</h1>
                   <p className="idb-sub">
-                    Manage your instructor identity and session.
+                    Manage your public instructor profile and your session.
                   </p>
                 </div>
               </div>
 
-              <div className="idb-card">
-                <div className="idb-row">
-                  <div
-                    style={{ display: "flex", alignItems: "center", gap: 14 }}
-                  >
-                    <div
-                      className="idb-avatar"
-                      style={{
-                        width: 52,
-                        height: 52,
-                        borderRadius: 14,
-                        fontSize: 20,
-                      }}
-                    >
-                      {fullName.charAt(0).toUpperCase()}
-                    </div>
-                    <div>
-                      <div style={{ fontWeight: 700, fontSize: 16 }}>
-                        {fullName}
-                      </div>
-                      <div
-                        style={{
-                          fontSize: 13,
-                          color: "var(--muted)",
-                          textTransform: "capitalize",
-                        }}
+              <form
+                className="idb-card"
+                onSubmit={handleProfileSave}
+                style={{ marginBottom: 20 }}
+              >
+                <h2 className="idb-card-title">Instructor profile</h2>
+                <p className="idb-card-desc">
+                  This is what students see on your public profile and course
+                  pages.
+                </p>
+
+                <div className="idb-pf-row">
+                  <Avatar
+                    name={displayName}
+                    src={pfPreview || photo}
+                    size={96}
+                    radius={28}
+                  />
+                  <div>
+                    <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+                      <label
+                        className="idb-btn secondary"
+                        style={{ cursor: "pointer" }}
                       >
-                        Role: {role || "instructor"}
-                      </div>
+                        <Icon name="camera" size={16} />{" "}
+                        {photo || pfPreview ? "Change photo" : "Upload photo"}
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handlePhotoSelect}
+                          hidden
+                        />
+                      </label>
+                      {pfFile && (
+                        <button
+                          type="button"
+                          className="idb-btn ghost"
+                          onClick={() => setPfFile(null)}
+                        >
+                          Undo
+                        </button>
+                      )}
+                    </div>
+                    <div className="idb-hint-text" style={{ marginTop: 8 }}>
+                      PNG, JPG or WebP · up to 8 MB
+                      {pfFile ? ` · ${pfFile.name}` : ""}
                     </div>
                   </div>
-                  <Link
-                    to="/instructor-onboarding"
-                    className="idb-btn secondary"
+                </div>
+
+                <div className="idb-field" style={{ marginTop: 22 }}>
+                  <label className="idb-label" htmlFor="idb-pf-title">
+                    Official title
+                  </label>
+                  <input
+                    id="idb-pf-title"
+                    type="text"
+                    className={`idb-input ${pfError && !pfTitle.trim() ? "idb-invalid" : ""}`}
+                    placeholder="e.g. Senior Frontend Engineer"
+                    maxLength={100}
+                    value={pfTitle}
+                    onChange={(e) => {
+                      pfTitleTouched.current = true;
+                      setPfTitle(e.target.value);
+                    }}
+                  />
+                </div>
+
+                <div className="idb-field" style={{ marginTop: 16 }}>
+                  <label className="idb-label">Name</label>
+                  <div className="idb-readonly">{displayName}</div>
+                </div>
+
+                {pfError && (
+                  <div className="idb-alert" style={{ marginTop: 18 }}>
+                    <Icon name="alert" size={16} /> {pfError}
+                  </div>
+                )}
+
+                <div className="idb-footer-bar" style={{ marginTop: 22 }}>
+                  {userId ? (
+                    <Link
+                      to={`/instructors/${userId}`}
+                      className="idb-btn ghost"
+                    >
+                      View public profile <Icon name="external" size={14} />
+                    </Link>
+                  ) : (
+                    <span />
+                  )}
+                  <button
+                    type="submit"
+                    className="idb-btn primary"
+                    disabled={pfSaving}
                   >
-                    Update Title &amp; Photo
-                  </Link>
+                    {pfSaving ? (
+                      <>
+                        <span className="idb-spinner" /> Saving...
+                      </>
+                    ) : (
+                      <>
+                        <Icon name="save" size={16} /> Save profile
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+
+              <div className="idb-card">
+                <div className="idb-row">
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 15 }}>Account</div>
+                    <div style={{ fontSize: 13, color: "var(--muted)" }}>
+                      Role: Instructor
+                    </div>
+                  </div>
                 </div>
 
                 <hr className="idb-divider" />

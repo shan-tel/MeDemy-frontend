@@ -8,7 +8,8 @@ import Instructors from "./Instructors.jsx";
 import { Routes, Route, Link, useNavigate } from "react-router-dom";
 import { Eye, EyeOff } from "lucide-react";
 import InstructorDashboard from "./InstructorDashboard.jsx";
-import CoursePlayer from "./CoursePlayer.jsx";
+import Navbar from "./Navbar.jsx";
+import Footer from "./Footer.jsx";
 
 function Register() {
   const [fullname, setFullname] = useState("");
@@ -78,7 +79,13 @@ function Register() {
           navigate("/login");
         }
       } else {
-        console.error("FastAPI rejected the data. Check your backend logic.");
+        const data = await response.json().catch(() => ({}));
+
+        if (response.status === 409 && data.detail?.field === "email") {
+          navigate("/login", { state: { message: data.detail.message } });
+        } else {
+          console.error("FastAPI rejected the data. Check your backend logic.");
+        }
       }
     } catch (error) {
       console.error("Network error! Is FastAPI running?", error);
@@ -112,9 +119,7 @@ function Register() {
         backgroundImage: `url(${myBackground})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        border: "3px solid #000000",
-        borderRadius: "16px",
-        boxShadow: "10px 10px 0px #007bff",
+        
       }}
     >
       <style>{`
@@ -415,12 +420,43 @@ function Register() {
     </div>
   );
 }
+function SiteLayout({ children }) {
+  return (
+    <>
+      <div
+        style={{
+          backgroundImage: `url(${myBackground})`,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+        }}
+      >
+        <Navbar />
+      </div>
+      {children}
+      <Footer />
+    </>
+  );
+}
 export default function App() {
   return (
     <Routes>
       <Route path="/" element={<LandingPage />} />
-      <Route path="/register" element={<Register />} />
-      <Route path="/login" element={<Login />} />
+      <Route
+        path="/register"
+        element={
+          <SiteLayout>
+            <Register />
+          </SiteLayout>
+        }
+      />
+      <Route
+        path="/login"
+        element={
+          <SiteLayout>
+            <Login />
+          </SiteLayout>
+        }
+      />
       <Route path="/courses" element={<Courses />} />
       <Route path="/instructors" element={<Instructors />} />
       <Route
@@ -428,7 +464,6 @@ export default function App() {
         element={<h2>Instructor Onboarding Coming Soon!</h2>}
       />
       <Route path="/instructor-dashboard" element={<InstructorDashboard />} />
-      <Route path = "/courses/:id" element= {<CoursePlayer/>}/>
     </Routes>
   );
 }
