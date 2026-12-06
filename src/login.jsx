@@ -23,17 +23,14 @@ export default function Login() {
 
     let isValid = true;
 
-    if (username.trim().length < 3) {
-      setUsernameError("Username must be at least 3 characters.");
-      isValid = false;
-    }
-    const hasNumber = /\d/.test(password);
-    const hasSpecialChar = /[!@#$%^&*(),.?":{}|<>]/.test(password);
-
-    if (password.length < 6 || !hasNumber || !hasSpecialChar) {
-      setPasswordError("Must be 6+ chars with a number and special character.");
-      isValid = false;
-    }
+   if (username.trim().length === 0) {
+     setUsernameError("Please enter your username.");
+     isValid = false;
+   }
+   if (password.length === 0) {
+     setPasswordError("Please enter your password.");
+     isValid = false;
+   }
     if (!isValid) {
       return;
     }

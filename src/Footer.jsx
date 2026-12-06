@@ -26,14 +26,6 @@ const Instagram = (props) => (
   </SvgIcon>
 );
 
-const Linkedin = (props) => (
-  <SvgIcon {...props}>
-    <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
-    <rect x="2" y="9" width="4" height="12" />
-    <circle cx="4" cy="4" r="2" />
-  </SvgIcon>
-);
-
 const XIcon = (props) => (
   <SvgIcon {...props}>
     <path d="M4 4l11.733 16h4.267l-11.733 -16z" />
@@ -41,43 +33,50 @@ const XIcon = (props) => (
   </SvgIcon>
 );
 
+/* ───────── your links: edit them here ───────── */
+const EMAIL =
+  "https://mail.google.com/mail/?view=cm&fs=1&to=developerjael205@gmail.com";
+const INSTAGRAM = "https://instagram.com/jael_dev";
+const X_URL = "https://x.com/Jael_dev";
+const WHATSAPP = "https://wa.me/2349127388798";
+
 export default function Footer() {
+  // `to`   = page inside the app
+  // `href` = outside link or email (opens in a new tab unless it is a mailto)
   const columns = [
     {
       title: "Learn",
       links: [
         { label: "Courses", to: "/courses" },
         { label: "Instructors", to: "/instructors" },
-        { label: "Quizzes" },
-        { label: "Certificates" },
       ],
     },
     {
       title: "Company",
       links: [
-        { label: "About Us" },
+        { label: "About Us", to: "/#about" },
         { label: "Log In", to: "/login" },
         { label: "Register", to: "/register" },
-        { label: "Contact Us" },
+        { label: "Contact Us", href: EMAIL },
       ],
     },
     {
       title: "Reach Us",
       links: [
-        { label: "medemy@gmail.com" },
-        { label: "Instagram" },
-        { label: "LinkedIn" },
-        { label: "WhatsApp" },
+        { label: "developerjael205@gmail.com", href: EMAIL },
+        { label: "Instagram", href: INSTAGRAM },
+        { label: "WhatsApp", href: WHATSAPP },
       ],
     },
   ];
 
   const socials = [
-    { name: "Instagram", Icon: Instagram },
-    { name: "LinkedIn", Icon: Linkedin },
-    { name: "Twitter/X", Icon: XIcon },
-    { name: "WhatsApp", Icon: MessageCircle },
+    { name: "Instagram", Icon: Instagram, href: INSTAGRAM },
+    { name: "X", Icon: XIcon, href: X_URL },
+    { name: "WhatsApp", Icon: MessageCircle, href: WHATSAPP },
   ];
+
+  const isMail = (href) => href.startsWith("mailto:");
 
   return (
     <footer
@@ -117,7 +116,7 @@ export default function Footer() {
         .ft-col ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
 
         .ft-link {
-          display: inline-block;
+          display: inline-block; word-break: break-word;
           color: rgba(255,255,255,0.72); text-decoration: none; font-size: 15px;
           transition: color 0.2s ease, transform 0.2s ease;
         }
@@ -178,7 +177,13 @@ export default function Footer() {
                         {link.label}
                       </Link>
                     ) : (
-                      <a href="#" className="ft-link">
+                      <a
+                        href={link.href}
+                        className="ft-link"
+                        {...(isMail(link.href)
+                          ? {}
+                          : { target: "_blank", rel: "noopener noreferrer" })}
+                      >
                         {link.label}
                       </a>
                     )}
@@ -192,13 +197,15 @@ export default function Footer() {
         <div className="ft-bottom">
           <span className="ft-copy">© 2026 MeDemy. All rights reserved.</span>
           <div className="ft-socials">
-            {socials.map(({ name, Icon }) => (
+            {socials.map(({ name, Icon, href }) => (
               <a
                 key={name}
-                href="#"
+                href={href}
                 className="ft-social"
                 aria-label={name}
                 title={name}
+                target="_blank"
+                rel="noopener noreferrer"
               >
                 <Icon size={18} />
               </a>

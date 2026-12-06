@@ -10,6 +10,8 @@ import { Eye, EyeOff } from "lucide-react";
 import InstructorDashboard from "./InstructorDashboard.jsx";
 import Navbar from "./Navbar.jsx";
 import Footer from "./Footer.jsx";
+import NotFound from "./NotFound.jsx";
+import AdminDashboard from "./AdminDashboard.jsx";
 
 function Register() {
   const [fullname, setFullname] = useState("");
@@ -119,7 +121,6 @@ function Register() {
         backgroundImage: `url(${myBackground})`,
         backgroundSize: "cover",
         backgroundPosition: "center",
-        
       }}
     >
       <style>{`
@@ -342,51 +343,50 @@ function Register() {
           </button>
 
           {passwordError && <div className="error-bubble">{passwordError}</div>}
+        </div>
 
-          <div
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "0px",
+            position: "relative",
+            marginBottom: "12px",
+          }}
+        >
+          <select
+            value={role}
+            onChange={(e) => setRole(e.target.value)}
+            className="reg-input"
             style={{
-              display: "flex",
-              flexDirection: "column",
-              gap: "0px",
-              position: "relative",
-              marginTop: "22px",
-              marginBottom: "12px",
+              ...inputStyle,
+              cursor: "pointer",
+              appearance: "none",
             }}
           >
-            <select
-              value={role}
-              onChange={(e) => setRole(e.target.value)}
-              className="reg-input"
-              style={{
-                ...inputStyle,
-                cursor: "pointer",
-                appearance: "none",
-              }}
-            >
-              <option value="student" style={{ color: "#000" }}>
-                Student
-              </option>
-              <option value="teacher" style={{ color: "#000" }}>
-                Instructor
-              </option>
-              <option value="admin" style={{ color: "#000" }}>
-                Admin
-              </option>
-            </select>
+            <option value="student" style={{ color: "#000" }}>
+              Student
+            </option>
+            <option value="teacher" style={{ color: "#000" }}>
+              Instructor
+            </option>
+            <option value="admin" style={{ color: "#000" }}>
+              Admin
+            </option>
+          </select>
 
-            <span
-              style={{
-                position: "absolute",
-                right: "15px",
-                top: "10px",
-                color: "#ffffff",
-                fontSize: "14px",
-                pointerEvents: "none",
-              }}
-            >
-              ▼
-            </span>
-          </div>
+          <span
+            style={{
+              position: "absolute",
+              right: "15px",
+              top: "10px",
+              color: "#ffffff",
+              fontSize: "14px",
+              pointerEvents: "none",
+            }}
+          >
+            ▼
+          </span>
         </div>
 
         <button type="submit" className="reg-btn">
@@ -463,7 +463,16 @@ export default function App() {
         path="/instructor-onboarding"
         element={<h2>Instructor Onboarding Coming Soon!</h2>}
       />
+      <Route path="/admin" element={<AdminDashboard />} />
       <Route path="/instructor-dashboard" element={<InstructorDashboard />} />
+      <Route
+        path="*"
+        element={
+          <SiteLayout>
+            <NotFound />
+          </SiteLayout>
+        }
+      />
     </Routes>
   );
 }

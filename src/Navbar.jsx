@@ -123,6 +123,7 @@ export default function Navbar() {
   }, [dropOpen]);
 
   const isInstructor = user && ["instructor", "teacher"].includes(user.role);
+  const isAdmin = user && user.role === "admin";
   const displayName = user?.name || "My account";
   const subtitle = isInstructor
     ? user?.title || "Instructor"
@@ -163,6 +164,11 @@ export default function Navbar() {
                 {isInstructor && (
                   <Link to="/instructor-dashboard" className="nav-login">
                     Dashboard
+                  </Link>
+                )}
+                {isAdmin && (
+                  <Link to="/admin" className="nav-login">
+                    Admin
                   </Link>
                 )}
 
@@ -209,6 +215,30 @@ export default function Navbar() {
                         {subtitle && <span>{subtitle}</span>}
                       </div>
                     </div>
+
+                    {isAdmin && (
+                      <Link
+                        to="/admin"
+                        className="nav-dropdown-item"
+                        role="menuitem"
+                        onClick={() => setDropOpen(false)}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" />
+                        </svg>
+                        Admin panel
+                      </Link>
+                    )}
 
                     {isInstructor && (
                       <Link

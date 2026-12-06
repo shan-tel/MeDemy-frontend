@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import myBackground from "./assets/login-bg.png";
 import heroImage from "./assets/girllearning.png";
 import {
@@ -85,14 +85,21 @@ const benefits = [
   },
 ];
 
-export default function LandingPage() {
+export default function LandingPage() {const location = useLocation();
+
+useEffect(() => {
+  if (location.hash === "#about") {
+    const el = document.getElementById("about");
+    if (el) el.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+}, [location.key, location.hash]);
   return (
     <div style={{ fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
       <style>{css}</style>
 
       <div
         style={{
-          borderRadius: "24px",
+          
           overflow: "hidden",
           backgroundImage: `url(${myBackground})`,
           backgroundSize: "cover",
@@ -208,6 +215,7 @@ export default function LandingPage() {
 
         {/* ───────── ABOUT ───────── */}
         <section className="md-section md-about">
+          <section id="about" className="md-section md-about"></section>
           <div className="md-about-inner">
             <Reveal className="md-about-copy">
               <h2 className="md-h2" style={{ textAlign: "left" }}>
