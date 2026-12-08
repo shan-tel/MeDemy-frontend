@@ -33,7 +33,7 @@ const XIcon = (props) => (
   </SvgIcon>
 );
 
-/* ───────── your links: edit them here ───────── */
+/* ───────── my links:  ───────── */
 const EMAIL =
   "https://mail.google.com/mail/?view=cm&fs=1&to=developerjael205@gmail.com";
 const INSTAGRAM = "https://instagram.com/jael_dev";

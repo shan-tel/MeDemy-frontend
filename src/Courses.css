@@ -162,6 +162,8 @@
   font: inherit; font-weight: 700; color: var(--text); padding-right: 8px;
 }
 .crs-select select:disabled { cursor: not-allowed; opacity: .6; }
+.crs-select select { color-scheme: light; }
+.crs-select select option { background: #ffffff; color: #0b1220; }
 
 /* ---------- Cards ---------- */
 .crs-grid {

@@ -1,0 +1,24 @@
+.ip { background:#f5f7fb; color:#0b1220; font-family:'Plus Jakarta Sans',system-ui,sans-serif; min-height:100vh; }
+.ip-main { max-width:1000px; margin:0 auto; padding:32px 20px 64px; }
+.ip-back { display:inline-block; margin-bottom:18px; color:#051642; font-weight:600; text-decoration:none; }
+.ip-back:hover { text-decoration:underline; }
+.ip-card { background:#fff; border:1px solid #e5e9f0; border-radius:18px; padding:24px; animation:ip-rise .5s cubic-bezier(.22,1,.36,1) both; }
+.ip-msg { color:#475569; text-align:center; padding:40px 24px; }
+.ip-skel { height:150px; background:linear-gradient(90deg,#eef1f6 25%,#f8fafc 50%,#eef1f6 75%); background-size:500px 100%; animation:ip-shimmer 1.2s infinite linear; }
+.ip-head { display:flex; gap:22px; align-items:center; flex-wrap:wrap; }
+.ip-avatar { width:96px; height:96px; border-radius:50%; overflow:hidden; display:inline-flex; align-items:center; justify-content:center; background:#051642; color:#fff; font-size:34px; font-weight:800; flex-shrink:0; }
+.ip-avatar img { width:100%; height:100%; object-fit:cover; }
+.ip-head h1 { margin:0; font-size:28px; color:#051642; }
+.ip-title { margin:4px 0 12px; color:#475569; font-weight:500; }
+.ip-stats { display:flex; gap:18px; color:#475569; font-size:14px; }
+.ip-stats b { color:#051642; }
+.ip-h2 { margin:32px 0 14px; font-size:20px; }
+.ip-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); gap:16px; }
+.ip-course { display:block; background:#fff; border:1px solid #e5e9f0; border-radius:16px; overflow:hidden; text-decoration:none; color:inherit; transition:transform .25s, box-shadow .25s; }
+.ip-course:hover { transform:translateY(-4px); box-shadow:0 18px 30px -16px rgba(5,22,66,.35); }
+.ip-thumb { height:130px; background:#d5dcf0 center/cover no-repeat; }
+.ip-course-body { padding:14px 16px; display:flex; flex-direction:column; gap:4px; }
+.ip-course-body span { font-size:13px; color:#64748b; }
+@keyframes ip-rise { from{opacity:0;transform:translateY(14px)} to{opacity:1;transform:none} }
+@keyframes ip-shimmer { 0%{background-position:-500px 0} 100%{background-position:500px 0} }
+@media (prefers-reduced-motion:reduce){ .ip *{animation:none!important;transition:none!important} }

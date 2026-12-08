@@ -12,6 +12,9 @@ import Navbar from "./Navbar.jsx";
 import Footer from "./Footer.jsx";
 import NotFound from "./NotFound.jsx";
 import AdminDashboard from "./AdminDashboard.jsx";
+import CourseDetail from "./CourseDetail.jsx";
+import StudentDashboard from "./StudentDashboard.jsx";
+import InstructorProfile from "./InstructorProfile.jsx";
 
 function Register() {
   const [fullname, setFullname] = useState("");
@@ -370,9 +373,6 @@ function Register() {
             <option value="teacher" style={{ color: "#000" }}>
               Instructor
             </option>
-            <option value="admin" style={{ color: "#000" }}>
-              Admin
-            </option>
           </select>
 
           <span
@@ -465,6 +465,9 @@ export default function App() {
       />
       <Route path="/admin" element={<AdminDashboard />} />
       <Route path="/instructor-dashboard" element={<InstructorDashboard />} />
+      <Route path="/courses/:id" element={<CourseDetail />} />
+      <Route path="/instructors/:id" element={<InstructorProfile />} />
+      <Route path="/student-dashboard" element={<StudentDashboard />} />
       <Route
         path="*"
         element={

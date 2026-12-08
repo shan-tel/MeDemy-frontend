@@ -23,9 +23,7 @@ export default function InstructorOnboarding() {
 
     console.log("Ready to send to FastAPI:", { title, file });
 
-    // TEMPORARY: Once we connect this to FastAPI, we will uncomment this navigation
-    // alert("Profile updated! Sending to Dashboard...");
-    // navigate("/instructor-dashboard");
+    
   };
 
   return (

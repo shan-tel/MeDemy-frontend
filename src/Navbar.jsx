@@ -3,11 +3,14 @@ import { Link, useNavigate } from "react-router-dom";
 import { Menu, X } from "lucide-react";
 import "./NavbarUser.css";
 
+const CONTACT_URL =
+  "https://mail.google.com/mail/?view=cm&fs=1&to=developerjael205@gmail.com";
+
 const NAVLINK = [
-  { to: "/about-us", name: "About Us" },
+  { to: "/#about", name: "About Us" },
   { to: "/courses", name: "Courses" },
   { to: "/instructors", name: "Instructors" },
-  { to: "/contact-us", name: "Contact Us" },
+  { href: CONTACT_URL, name: "Contact Us" },
 ];
 
 // localStorage can hold the literal text "undefined" if a login saved a missing value
@@ -80,7 +83,7 @@ export default function Navbar() {
     };
   }, []);
 
-  // Logged in but no usable name saved? Ask the server once.
+  // Logged in but no usable name saved
   useEffect(() => {
     if (!user || user.name || !user.id) return;
     let cancelled = false;
@@ -124,6 +127,7 @@ export default function Navbar() {
 
   const isInstructor = user && ["instructor", "teacher"].includes(user.role);
   const isAdmin = user && user.role === "admin";
+  const isStudent = user && user.role === "student";
   const displayName = user?.name || "My account";
   const subtitle = isInstructor
     ? user?.title || "Instructor"
@@ -150,14 +154,23 @@ export default function Navbar() {
           className={menuOpen ? "nav-menu open" : "nav-menu"}
           onClick={() => setMenuOpen(false)}
         >
-          <div className="nav-links">
-            {NAVLINK.map((link) => (
-              <Link key={link.to} to={link.to} className="nav-link">
+          {NAVLINK.map((link) =>
+            link.to ? (
+              <Link key={link.name} to={link.to} className="nav-link">
                 {link.name}
               </Link>
-            ))}
-          </div>
-
+            ) : (
+              <a
+                key={link.name}
+                href={link.href}
+                className="nav-link"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {link.name}
+              </a>
+            ),
+          )}
           <div className="nav-actions">
             {user ? (
               <div className="nav-user" ref={userRef}>
@@ -169,6 +182,11 @@ export default function Navbar() {
                 {isAdmin && (
                   <Link to="/admin" className="nav-login">
                     Admin
+                  </Link>
+                )}
+                {isStudent && (
+                  <Link to="/student-dashboard" className="nav-login">
+                    My Learning
                   </Link>
                 )}
 
@@ -215,7 +233,29 @@ export default function Navbar() {
                         {subtitle && <span>{subtitle}</span>}
                       </div>
                     </div>
-
+                    {isStudent && (
+                      <Link
+                        to="/student-dashboard"
+                        className="nav-dropdown-item"
+                        role="menuitem"
+                        onClick={() => setDropOpen(false)}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="1.9"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          aria-hidden="true"
+                        >
+                          <path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20V3H6.5A2.5 2.5 0 0 0 4 5.5zM4 19.5V22h16" />
+                        </svg>
+                        My learning
+                      </Link>
+                    )}
                     {isAdmin && (
                       <Link
                         to="/admin"

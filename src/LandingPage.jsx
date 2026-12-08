@@ -99,7 +99,6 @@ useEffect(() => {
 
       <div
         style={{
-          
           overflow: "hidden",
           backgroundImage: `url(${myBackground})`,
           backgroundSize: "cover",
@@ -117,7 +116,6 @@ useEffect(() => {
 
           <div className="md-hero-inner">
             <div className="md-hero-copy">
-              
               <h1 className="md-h1 md-enter" style={{ "--d": "100ms" }}>
                 Learn anything, anywhere, on your own schedule
               </h1>
@@ -137,10 +135,10 @@ useEffect(() => {
                 </a>
               </div>
 
-              <ul className="md-checks md-enter" style={{ "--d": "460ms" }}>
-                
-              
-              </ul>
+              <ul
+                className="md-checks md-enter"
+                style={{ "--d": "460ms" }}
+              ></ul>
             </div>
 
             <div className="md-hero-visual md-enter" style={{ "--d": "300ms" }}>
@@ -173,8 +171,8 @@ useEffect(() => {
                   <Award size={16} color="#fff" />
                 </span>
                 <div>
-                  <strong>Certificate earned</strong>
-                  <small>Course complete</small>
+                  <strong>Course complete</strong>
+                  <small>Knowledge Gained</small>
                 </div>
               </div>
             </div>
@@ -257,8 +255,6 @@ useEffect(() => {
             </Reveal>
           </div>
         </section>
-
-        
 
         <Footer />
       </div>

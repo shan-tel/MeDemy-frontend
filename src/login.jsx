@@ -51,18 +51,21 @@ export default function Login() {
 
       const data = await response.json();
 
-      if (response.ok) {
+            if (response.ok) {
         localStorage.setItem("access_token", data.access_token);
         localStorage.setItem("user_role", data.role);
         localStorage.setItem("user_id", data.user_id);
-        localStorage.setItem("full_name", data.full_name);
+        if (data.full_name) localStorage.setItem("full_name", data.full_name);
 
-        if (data.role === "instructor" || data.role === "teacher") {
+        if (data.role === "admin") {
+          navigate("/admin");
+        } else if (data.role === "instructor" || data.role === "teacher") {
           navigate("/instructor-dashboard");
         } else {
-          navigate("/courses");
+          navigate("/student-dashboard");
         }
-      } else {
+      } 
+      else {
         setPasswordError(data.detail || "Invalid username or password.");
       }
     } catch (error) {
