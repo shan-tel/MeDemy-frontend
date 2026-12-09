@@ -15,6 +15,7 @@ import AdminDashboard from "./AdminDashboard.jsx";
 import CourseDetail from "./CourseDetail.jsx";
 import StudentDashboard from "./StudentDashboard.jsx";
 import InstructorProfile from "./InstructorProfile.jsx";
+import Certificate from "./Certificate.jsx";
 
 function Register() {
   const [fullname, setFullname] = useState("");
@@ -468,6 +469,7 @@ export default function App() {
       <Route path="/courses/:id" element={<CourseDetail />} />
       <Route path="/instructors/:id" element={<InstructorProfile />} />
       <Route path="/student-dashboard" element={<StudentDashboard />} />
+      <Route path="/courses/:id/certificate" element={<Certificate />} />
       <Route
         path="*"
         element={

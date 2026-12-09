@@ -83,12 +83,28 @@ function Avatar({ name, src, size = 44 }) {
   );
 }
 
-const statusOf = (c) =>
-  c.passed ? "passed" : c.completed_count > 0 ? "progress" : "new";
+// not_started -> in_progress -> ready (all sections done) -> completed (all done AND passed)
+const statusOf = (c) => {
+  if (["not_started", "in_progress", "ready", "completed"].includes(c.status))
+    return c.status;
+  const allDone =
+    c.sections_count > 0 ? c.completed_count >= c.sections_count : true;
+  if (c.passed && allDone) return "completed";
+  if (allDone && c.sections_count > 0) return "ready";
+  if (c.completed_count > 0 || c.best_percentage > 0) return "in_progress";
+  return "not_started";
+};
 const STATUS_LABEL = {
-  passed: "Passed",
-  progress: "In progress",
-  new: "Not started",
+  not_started: "Not started",
+  in_progress: "In progress",
+  ready: "Ready for final quiz",
+  completed: "Completed",
+};
+const BUTTON_LABEL = {
+  not_started: "Start course",
+  in_progress: "Continue",
+  ready: "Take the final quiz",
+  completed: "Review course",
 };
 
 function CourseCard({ c, i }) {
@@ -129,13 +145,16 @@ function CourseCard({ c, i }) {
           {c.completed_count} of {c.sections_count} sections
           {c.best_percentage ? ` · best score ${c.best_percentage}%` : ""}
         </p>
-        <Link to={`/courses/${c.id}`} className="sd-btn">
-          {st === "new"
-            ? "Start course"
-            : st === "passed"
-              ? "Review course"
-              : "Continue"}
-        </Link>
+        <div className="sd-card-actions">
+          <Link to={`/courses/${c.id}`} className="sd-btn">
+            {BUTTON_LABEL[st]}
+          </Link>
+          {st === "completed" && (
+            <Link to={`/courses/${c.id}/certificate`} className="sd-btn solid">
+              Certificate
+            </Link>
+          )}
+        </div>
       </div>
     </article>
   );
@@ -311,16 +330,25 @@ export default function StudentDashboard() {
     () => ({
       enrolled: courses.length,
       sections: courses.reduce((n, c) => n + c.completed_count, 0),
-      passed: courses.filter((c) => c.passed).length,
+      completed: courses.filter((c) => statusOf(c) === "completed").length,
     }),
     [courses],
   );
   const shown = useMemo(
-    () => courses.filter((c) => filter === "all" || statusOf(c) === filter),
+    () =>
+      courses.filter((c) => {
+        const st = statusOf(c);
+        if (filter === "all") return true;
+        if (filter === "in_progress")
+          return st === "in_progress" || st === "ready";
+        return st === filter;
+      }),
     [courses, filter],
   );
   const next = useMemo(() => {
-    const open = courses.filter((c) => statusOf(c) === "progress");
+    const open = courses.filter((c) =>
+      ["in_progress", "ready"].includes(statusOf(c)),
+    );
     open.sort((a, b) =>
       String(b.last_activity || "").localeCompare(
         String(a.last_activity || ""),
@@ -363,7 +391,7 @@ export default function StudentDashboard() {
           {[
             ["Courses enrolled", stats.enrolled],
             ["Sections completed", stats.sections],
-            ["Courses passed", stats.passed],
+            ["Courses completed", stats.completed],
           ].map(([l, n]) => (
             <div key={l} className="sd-stat">
               <span>{l}</span>
@@ -426,12 +454,15 @@ export default function StudentDashboard() {
                         <small>Continue learning</small>
                         <b>{next.title}</b>
                         <span>
-                          {next.completed_count} of {next.sections_count}{" "}
-                          sections done
+                          {statusOf(next) === "ready"
+                            ? "All sections done. Take the final quiz to finish."
+                            : `${next.completed_count} of ${next.sections_count} sections done`}
                         </span>
                       </div>
                       <Link to={`/courses/${next.id}`} className="sd-btn light">
-                        Resume
+                        {statusOf(next) === "ready"
+                          ? "Take the final quiz"
+                          : "Resume"}
                       </Link>
                     </div>
                   )}
@@ -442,9 +473,9 @@ export default function StudentDashboard() {
                   >
                     {[
                       ["all", "All"],
-                      ["progress", "In progress"],
-                      ["new", "Not started"],
-                      ["passed", "Passed"],
+                      ["in_progress", "In progress"],
+                      ["not_started", "Not started"],
+                      ["completed", "Completed"],
                     ].map(([k, l]) => (
                       <button
                         key={k}

@@ -171,8 +171,8 @@ useEffect(() => {
                   <Award size={16} color="#fff" />
                 </span>
                 <div>
-                  <strong>Course complete</strong>
-                  <small>Knowledge Gained</small>
+                  <strong>Certificate Earned</strong>
+                  <small>Course completed</small>
                 </div>
               </div>
             </div>
