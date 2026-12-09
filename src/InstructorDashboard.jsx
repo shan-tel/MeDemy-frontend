@@ -7,6 +7,9 @@ import "./InstructorDashboard.css";
 
 const API = "http://127.0.0.1:8000";
 
+/* ------------------------------------------------------------------ */
+/* Small helpers                                                       */
+/* ------------------------------------------------------------------ */
 
 let uidCounter = 0;
 const uid = () =>
@@ -442,7 +445,7 @@ export default function InstructorDashboard() {
   const [deleteError, setDeleteError] = useState("");
   const [expandedCourse, setExpandedCourse] = useState(null);
   const [studentsByCourse, setStudentsByCourse] = useState({});
-  const [previewSec, setPreviewSec] = useState({}); 
+  const [previewSec, setPreviewSec] = useState({}); // which section editors are showing the Preview tab
   const cancelDeleteRef = useRef(null);
 
   const notify = useCallback(
@@ -2079,30 +2082,6 @@ export default function InstructorDashboard() {
                                             size={34}
                                             radius={10}
                                           />
-                                          {typeof s.percent === "number" && (
-                                            <>
-                                              <div
-                                                className="idb-sprog"
-                                                aria-hidden="true"
-                                              >
-                                                <i
-                                                  style={{
-                                                    width: `${s.percent}%`,
-                                                  }}
-                                                />
-                                              </div>
-                                              <span>
-                                                {s.completed_count}/
-                                                {s.sections_count} sections
-                                                {s.best_percentage
-                                                  ? ` · best ${s.best_percentage}%`
-                                                  : ""}
-                                                {s.status === "completed"
-                                                  ? " · Completed"
-                                                  : ""}
-                                              </span>
-                                            </>
-                                          )}
                                           <div>
                                             <strong>
                                               {s.full_name ||
@@ -2111,6 +2090,30 @@ export default function InstructorDashboard() {
                                             </strong>
                                             {s.username && (
                                               <span>@{s.username}</span>
+                                            )}
+                                            {typeof s.percent === "number" && (
+                                              <>
+                                                <div
+                                                  className="idb-sprog"
+                                                  aria-hidden="true"
+                                                >
+                                                  <i
+                                                    style={{
+                                                      width: `${s.percent}%`,
+                                                    }}
+                                                  />
+                                                </div>
+                                                <span>
+                                                  {s.completed_count}/
+                                                  {s.sections_count} sections
+                                                  {s.best_percentage
+                                                    ? ` · best ${s.best_percentage}%`
+                                                    : ""}
+                                                  {s.status === "completed"
+                                                    ? " · Completed"
+                                                    : ""}
+                                                </span>
+                                              </>
                                             )}
                                           </div>
                                         </li>
@@ -2309,60 +2312,15 @@ export default function InstructorDashboard() {
                           >
                             Description &amp; learning outcomes
                           </label>
-                          <div className="idb-md">
-                            <div className="idb-md-tabs" role="tablist">
-                              <button
-                                type="button"
-                                role="tab"
-                                aria-selected={!previewSec[sIdx]}
-                                className={!previewSec[sIdx] ? "active" : ""}
-                                onClick={() =>
-                                  setPreviewSec((p) => ({
-                                    ...p,
-                                    [sIdx]: false,
-                                  }))
-                                }
-                              >
-                                Write
-                              </button>
-                              <button
-                                type="button"
-                                role="tab"
-                                aria-selected={!!previewSec[sIdx]}
-                                className={previewSec[sIdx] ? "active" : ""}
-                                onClick={() =>
-                                  setPreviewSec((p) => ({ ...p, [sIdx]: true }))
-                                }
-                              >
-                                Preview
-                              </button>
-                              <span>
-                                Formatting: <code>#</code> heading,{" "}
-                                <code>**bold**</code>, <code>- </code> list,{" "}
-                                <code>```</code> code. Paste a YouTube link on
-                                its own line to embed the video.
-                              </span>
-                            </div>
-                            {previewSec[sIdx] ? (
-                              <div className="idb-md-preview">
-                                <LessonContent text={section.content} />
-                              </div>
-                            ) : (
-                              <textarea
-                                className="idb-textarea"
-                                placeholder="Lesson content. You can use Markdown for headings, lists, links and code..."
-                                rows={8}
-                                value={section.content}
-                                onChange={(e) =>
-                                  updateSectionField(
-                                    sIdx,
-                                    "content",
-                                    e.target.value,
-                                  )
-                                }
-                              />
-                            )}
-                          </div>
+                          <textarea
+                            id="idb-course-desc"
+                            data-err="description"
+                            className={`idb-textarea ${bad("description")}`}
+                            placeholder="What will students learn and be able to do after this course?"
+                            rows={4}
+                            value={description}
+                            onChange={(e) => setDescription(e.target.value)}
+                          />
                         </div>
 
                         <div className="idb-field">
@@ -2508,19 +2466,63 @@ export default function InstructorDashboard() {
                                 )
                               }
                             />
-                            <textarea
-                              className="idb-textarea"
-                              placeholder="Lesson content / notes..."
-                              rows={4}
-                              value={section.content}
-                              onChange={(e) =>
-                                updateSectionField(
-                                  sIdx,
-                                  "content",
-                                  e.target.value,
-                                )
-                              }
-                            />
+                            <div className="idb-md">
+                              <div className="idb-md-tabs" role="tablist">
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={!previewSec[sIdx]}
+                                  className={!previewSec[sIdx] ? "active" : ""}
+                                  onClick={() =>
+                                    setPreviewSec((p) => ({
+                                      ...p,
+                                      [sIdx]: false,
+                                    }))
+                                  }
+                                >
+                                  Write
+                                </button>
+                                <button
+                                  type="button"
+                                  role="tab"
+                                  aria-selected={!!previewSec[sIdx]}
+                                  className={previewSec[sIdx] ? "active" : ""}
+                                  onClick={() =>
+                                    setPreviewSec((p) => ({
+                                      ...p,
+                                      [sIdx]: true,
+                                    }))
+                                  }
+                                >
+                                  Preview
+                                </button>
+                                <span>
+                                  Formatting: <code>#</code> heading,{" "}
+                                  <code>**bold**</code>, <code>- </code> list,{" "}
+                                  <code>```</code> code. Paste a YouTube link on
+                                  its own line to embed the video.
+                                </span>
+                              </div>
+                              {previewSec[sIdx] ? (
+                                <div className="idb-md-preview">
+                                  <LessonContent text={section.content} />
+                                </div>
+                              ) : (
+                                <textarea
+                                  className="idb-textarea"
+                                  placeholder="Lesson content. You can use Markdown for headings, lists, links and code..."
+                                  rows={8}
+                                  value={section.content}
+                                  onChange={(e) =>
+                                    updateSectionField(
+                                      sIdx,
+                                      "content",
+                                      e.target.value,
+                                    )
+                                  }
+                                />
+                              )}
+                            </div>
                           </div>
 
                           <div className="idb-quiz-box">

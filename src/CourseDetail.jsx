@@ -562,7 +562,9 @@ export default function CourseDetail() {
             className={`cd-result ${result.passed ? "pass" : "fail"}`}
             role="status"
           >
-            <div className="cd-score">{result.percentage}%</div>
+            <div className="cd-score" style={{ "--p": result.percentage }}>
+              <span>{result.percentage}%</span>
+            </div>
             <div>
               <h3>{result.passed ? "You passed!" : "Not passed yet"}</h3>
               <p>
